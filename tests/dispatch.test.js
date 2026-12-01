@@ -728,6 +728,154 @@ test('派工立即返回，不等待 worker 完成', async () => {  const fixtur
   }
 })
 
+test('回合在飞时销毁：给 leader 投中断回报并清掉在飞记录', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  try {
+    const store = createNotificationStore({ home })
+    const dispatcher = makeDispatcher({ ctx: fixture.ctx, store, workers: fixture.workers })
+    const parent = createParent('parent-1', fixture.delivered)
+    fixture.agents.set('parent-1', parent)
+
+    const record = await dispatchAndStart(dispatcher, {
+      parent,
+      initialMessage: '做一件事',
+      name: '被销毁的派工',
+      signal: new AbortController().signal,
+    })
+    assert.equal(dispatcher.hasInflight(record.childId), true)
+
+    assert.equal(await dispatcher.notifyDisposed(record.childId, 'detach'), true)
+    assert.equal(dispatcher.hasInflight(record.childId), false)
+    assert.equal(dispatcher.inflightCount(), 0)
+    await waitFor(() => fixture.delivered.length === 1)
+    const text = fixture.delivered[0].content[0].text
+    assert.match(text, /会话被销毁，任务中断/)
+    assert.match(text, /来源：detach/)
+    assert.match(text, /状态：failed/)
+    assert.match(text, /本轮回报不会再到达/)
+    // 已结算过的销毁不能再生成第二条回报。
+    assert.equal(await dispatcher.notifyDisposed(record.childId, 'detach'), false)
+  } finally {
+  }
+})
+
+test('销毁回报落盘与 turn/end 并发时只发一条，不死锁也不重复', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const real = createNotificationStore({ home })
+  let release
+  let startedResolve
+  const gate = new Promise((resolve) => { release = resolve })
+  const started = new Promise((resolve) => { startedResolve = resolve })
+  let held = false
+  const store = {
+    ...real,
+    async enqueue(notification) {
+      if (!held) {
+        held = true
+        startedResolve()
+        await gate
+      }
+      return real.enqueue(notification)
+    },
+  }
+  try {
+    const dispatcher = makeDispatcher({ ctx: fixture.ctx, store, workers: fixture.workers })
+    const parent = createParent('parent-1', fixture.delivered)
+    fixture.agents.set('parent-1', parent)
+    const record = await dispatchAndStart(dispatcher, {
+      parent,
+      initialMessage: '做一件事',
+      name: '并发销毁',
+      signal: new AbortController().signal,
+    })
+
+    const disposing = dispatcher.notifyDisposed(record.childId, 'host')
+    await started
+    // 销毁回报已冻结摘要但还没落盘完；这个 turn/end 不能再生成第二条。
+    assert.equal(await fixture.finishTurn(record.childId, { text: '不该被回报' }), false)
+    release()
+    assert.equal(await disposing, true)
+    await waitFor(() => fixture.delivered.length === 1)
+    assert.match(fixture.delivered[0].content[0].text, /会话被销毁，任务中断/)
+    assert.doesNotMatch(fixture.delivered[0].content[0].text, /不该被回报/)
+  } finally {
+  }
+})
+
+test('中断回报落盘失败时恢复在飞记录，后续 turn/end 仍能结算', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const real = createNotificationStore({ home })
+  let failEnqueue = true
+  const store = {
+    ...real,
+    async enqueue(notification) {
+      if (failEnqueue) {
+        failEnqueue = false
+        throw new Error('disk full')
+      }
+      return real.enqueue(notification)
+    },
+  }
+  try {
+    const dispatcher = makeDispatcher({ ctx: fixture.ctx, store, workers: fixture.workers })
+    const parent = createParent('parent-1', fixture.delivered)
+    fixture.agents.set('parent-1', parent)
+    const record = await dispatchAndStart(dispatcher, {
+      parent,
+      initialMessage: '做一件事',
+      name: '落盘失败',
+      signal: new AbortController().signal,
+    })
+
+    await assert.rejects(
+      () => dispatcher.notifyDisposed(record.childId, 'detach'),
+      /disk full/,
+    )
+    assert.equal(dispatcher.hasInflight(record.childId), true)
+    assert.equal(await fixture.finishTurn(record.childId, { text: '落盘恢复后完成' }), true)
+    await waitFor(() => fixture.delivered.length === 1)
+    assert.match(fixture.delivered[0].content[0].text, /落盘恢复后完成/)
+  } finally {
+  }
+})
+
+test('中断回报投递失败仍已落盘，并记日志', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const logs = []
+  const real = createNotificationStore({ home })
+  const store = {
+    ...real,
+    async markDelivered() {
+      throw new Error('write failed')
+    },
+  }
+  try {
+    const dispatcher = makeDispatcher({
+      ctx: fixture.ctx,
+      store,
+      workers: fixture.workers,
+      logger: (line) => logs.push(line),
+    })
+    const parent = createParent('parent-1', fixture.delivered)
+    fixture.agents.set('parent-1', parent)
+    const record = await dispatchAndStart(dispatcher, {
+      parent,
+      initialMessage: '做一件事',
+      name: '投递失败',
+      signal: new AbortController().signal,
+    })
+
+    assert.equal(await dispatcher.notifyDisposed(record.childId, 'host'), true)
+    assert.equal(dispatcher.hasInflight(record.childId), false)
+    assert.ok(logs.some((line) => line.includes('投递 worker') && line.includes('中断回报失败')))
+  } finally {
+  }
+})
+
 test('worker 完成后通知父会话并从队列移除', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
@@ -1523,6 +1671,7 @@ test('派工带 cardId 与 slot 时，绑定先于开工完成', async () => {
 test('槽位已绑别的会话时派工失败，销毁新会话且不登记', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const lines = []
   try {
     const store = createNotificationStore({ home })
     const cards = createCardStore({ home })
@@ -1530,6 +1679,7 @@ test('槽位已绑别的会话时派工失败，销毁新会话且不登记', as
       ctx: fixture.ctx,
       store,
       workers: fixture.workers,
+      logger: (line) => lines.push(line),
       bindCardSlot: (input) => cards.bindSlot(input),
     })
     const card = await cards.create({ title: '任务', slots: { dev: { sessionId: 'worker-old' } } })
@@ -1548,6 +1698,7 @@ test('槽位已绑别的会话时派工失败，销毁新会话且不登记', as
     const childId = fixture.spawned[0].sessionId
     assert.equal(fixture.spawned[0].disposed, true)
     assert.equal(await fixture.workers.get(childId), undefined)
+    assert.ok(lines.some((line) => new RegExp(`worker ${childId}.*来源：rollback`).test(line)))
   } finally {
   }
 })

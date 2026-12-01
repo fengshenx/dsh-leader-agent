@@ -605,6 +605,50 @@ test('装配层：插件卸载后 agent/disposed 不清卡片槽位', async () =
   }
 })
 
+test('装配层：宿主销毁 worker 时记录来源 host 与 in-flight', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-home-'))
+  const projectDirectory = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-project-'))
+  const previousHome = process.env.DSH_HOME
+  const { ctx, holder } = createFakeHost(new Map([['worker-host', projectDirectory]]))
+  process.env.DSH_HOME = home
+  try {
+    await writeProjectIndex(home, [{
+      id: 'project-1',
+      name: 'p1',
+      directory: projectDirectory,
+      leaderSessionId: 'session-leader',
+    }])
+    await writeWorkerRegistry(home, [{
+      childId: 'worker-host',
+      parentSessionId: 'session-leader',
+      name: 'w',
+      registeredAt: 1,
+      lastUsedAt: 1,
+    }])
+    apply(ctx)
+    const service = holder.provided.get(PROJECT_REMOTE_SERVICE_KEY).projects
+    assert.equal(await service.awaitIndex(), true)
+    const disposed = holder.handlers.get('agent/disposed')
+    // 登记表收编是启动期的异步任务；重复触发到它落地即可，事件本身幂等。
+    for (let attempt = 0; attempt < 100 && !holder.logs.some((line) => line.includes('来源：host')); attempt += 1) {
+      disposed({ agent: { id: 'worker-host' } })
+      await new Promise((resolve) => { setTimeout(resolve, 10) })
+    }
+    assert.ok(
+      holder.logs.some((line) => line.includes('worker worker-host')
+        && line.includes('来源：host')
+        && line.includes('in-flight=false')),
+      `缺少宿主销毁日志：${holder.logs.join(' / ')}`,
+    )
+  } finally {
+    holder.handlers.get('dispose')?.()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(home, { recursive: true, force: true })
+    await rm(projectDirectory, { recursive: true, force: true })
+  }
+})
+
 test('装配层：detachSession 抛错只记日志，其它卡照常清理', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-home-'))
   const projectDirectory = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-project-'))
