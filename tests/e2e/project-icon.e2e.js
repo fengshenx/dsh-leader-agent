@@ -139,6 +139,9 @@ test('项目图标可改成 emoji、内置字形，并可恢复默认', { timeou
   // 非法输入不能落盘：切到 Emoji 页输入一段文字，保存按钮应禁用，记录保持原样。
   const picker = page.locator('.dsh-leader-agent-icon-picker')
   const iconPickerBox = await picker.boundingBox()
+  const iconTiles = page.locator('.dsh-leader-agent-icon-picker-tile')
+  const iconFirst = await iconTiles.nth(0).boundingBox()
+  const iconTwelfth = await iconTiles.nth(11).boundingBox()
   await page.locator('[data-icon-tab="emoji"]').click()
   const emojiTiles = page.locator('.dsh-leader-agent-icon-picker-emoji')
   assert.equal(await emojiTiles.count(), 25, 'Emoji 快捷项应为 5 列 5 行')
@@ -147,6 +150,11 @@ test('项目图标可改成 emoji、内置字形，并可恢复默认', { timeou
   const emojiSixth = await emojiTiles.nth(5).boundingBox()
   assert.ok(Math.abs(emojiFirst.y - emojiFifth.y) < 0.5, 'Emoji 前 5 个应在同一行')
   assert.ok(emojiSixth.y > emojiFirst.y, 'Emoji 第 6 个应换到下一行')
+  assert.ok(Math.abs(iconFirst.x - emojiFirst.x) < 0.5, 'Emoji 首列应与图标库左边缘对齐')
+  assert.ok(
+    Math.abs((iconTwelfth.x + iconTwelfth.width) - (emojiFifth.x + emojiFifth.width)) < 0.5,
+    'Emoji 第 5 列应与图标库右边缘对齐',
+  )
   const emojiPickerBox = await picker.boundingBox()
   assert.ok(Math.abs(iconPickerBox.height - emojiPickerBox.height) < 0.5, '切换图标 / Emoji 后浮层高度应不变')
   const emojiInput = page.locator('.dsh-leader-agent-icon-picker-input')
