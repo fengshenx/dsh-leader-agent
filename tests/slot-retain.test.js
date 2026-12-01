@@ -71,11 +71,32 @@ async function until(check, timeoutMs = 2000) {
  * 这里没有可观察的「不会再发生」事件，只能观察一段时间内尝试次数不增长；
  * 这是测时间行为，不能换成等某个条件立即成立。
  *
+ * 200ms 是 retryDelayMs=1ms 的 200 倍：取消逻辑若丢失，定时器足够跑完整条
+ * 重试链并让 attempts 增长；若机器慢到定时器 2s 都没跑，`until` 会超时红，
+ * 不会安静地假绿。先等 `timers` 归零，把「还没跑」与「已经跑完」分开。
+ */
+const NO_LATE_RETRY_WINDOW_MS = 200
+
+/**
  * @param {number} [ms] - 观察窗口毫秒数
  * @returns {Promise<void>} 兑现
  */
-function waitTimers(ms = 25) {
+function waitTimers(ms = NO_LATE_RETRY_WINDOW_MS) {
   return new Promise((resolve) => { setTimeout(resolve, ms) })
+}
+
+/**
+ * 先等重试定时器清空，再用一个有界反证窗口确认没有迟到的重试。
+ *
+ * @param {object} retention - 保留器
+ * @param {string[]} attempts - 尝试记录
+ * @returns {Promise<void>} 兑现
+ */
+async function assertNoLateRetry(retention, attempts) {
+  await until(() => retention.timers.size === 0)
+  await waitTimers()
+  assert.deepEqual(attempts, ['s1'])
+  assert.equal(retention.timers.size, 0)
 }
 
 test('需要的会话集合增加时保留一次，重复同步不重复保留', () => {
@@ -236,10 +257,7 @@ test('槽位撤掉时取消待跑的未知会话重试', async () => {
   })
   retention.sync(new Set(['s1']))
   retention.sync(new Set([]))
-  // 取消后没有完成信号；用一个小窗口确认没有迟到的重试跑出来。
-  await waitTimers()
-  assert.deepEqual(attempts, ['s1'])
-  assert.equal(retention.timers.size, 0)
+  await assertNoLateRetry(retention, attempts)
   assert.equal(retention.retries.size, 0)
 })
 
@@ -254,9 +272,8 @@ test('dispose 后待跑的未知会话重试不再执行', async () => {
   })
   retention.sync(new Set(['s1']))
   retention.dispose()
-  // dispose 清掉定时器后没有完成信号；用一个小窗口确认没有迟到的重试跑出来。
-  await waitTimers()
-  assert.deepEqual(attempts, ['s1'])
+  await assertNoLateRetry(retention, attempts)
+  assert.equal(retention.retries.size, 0)
 })
 
 test('dispose 后迟到的同步不再保留', () => {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync,
   symlinkSync, writeFileSync,
@@ -11,6 +12,61 @@ import { fileURLToPath } from 'node:url'
 
 const PRUNE = fileURLToPath(new URL('../scripts/worktree-prune.mjs', import.meta.url))
 const WIN32 = { skip: process.platform !== 'win32' }
+
+const HOLDER_READY_TIMEOUT_MS = 10_000
+const OUTPUT_SNIPPET_LIMIT = 400
+
+/**
+ * 等 cwd holder 报 ready；超时/早退要带已收到的输出，避免只剩测试级超时。
+ *
+ * @param {import('node:child_process').ChildProcess} holder - 已 spawn 的子进程
+ * @param {number} [timeoutMs] - 等待上限
+ * @returns {Promise<void>} ready 时兑现
+ */
+function waitForHolderReady(holder, timeoutMs = HOLDER_READY_TIMEOUT_MS) {
+  let stdout = ''
+  let stderr = ''
+  let settled = false
+  const snippet = (text) => JSON.stringify(text.slice(-OUTPUT_SNIPPET_LIMIT))
+  return new Promise((resolve, reject) => {
+    let timer
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve()
+    }
+    const fail = (reason) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      reject(new Error(`${reason}；stdout=${snippet(stdout)} stderr=${snippet(stderr)}`))
+    }
+    holder.stdout.on('data', (chunk) => {
+      stdout += chunk
+      if (stdout.includes('ready')) finish()
+    })
+    holder.stderr.on('data', (chunk) => { stderr += chunk })
+    timer = setTimeout(() => fail(`等待 cwd holder ready 超时（${timeoutMs}ms）`), timeoutMs)
+    holder.once('error', (error) => fail(`cwd holder 启动失败：${error.message}`))
+    holder.once('close', (code, signal) => fail(`cwd holder 在 ready 前退出（code=${code}, signal=${signal}）`))
+  })
+}
+
+test('cwd holder ready 超时的错误带输出片段', async () => {
+  const holder = new EventEmitter()
+  holder.stdout = new EventEmitter()
+  holder.stderr = new EventEmitter()
+  const pending = waitForHolderReady(holder, 0)
+  holder.stdout.emit('data', Buffer.from('部分输出'))
+  holder.stderr.emit('data', Buffer.from('启动失败'))
+  await assert.rejects(pending, (error) => {
+    assert.match(error.message, /等待 cwd holder ready 超时（0ms）/)
+    assert.match(error.message, /stdout="部分输出"/)
+    assert.match(error.message, /stderr="启动失败"/)
+    return true
+  })
+})
 
 /**
  * 在夹具仓库里跑 git。显式关掉换行转换：本机全局 `core.autocrlf=true` 会让
@@ -193,14 +249,10 @@ test('win32 上 remove 失败且 git 已注销时提示目录与分支', WIN32, 
     "process.stdout.write('ready'); setTimeout(() => {}, 60000)",
   ], {
     cwd: worktree,
-    stdio: ['ignore', 'pipe', 'ignore'],
+    stdio: ['ignore', 'pipe', 'pipe'],
   })
   try {
-    await new Promise((resolve, reject) => {
-      holder.once('error', reject)
-      holder.once('close', () => reject(new Error('worktree cwd holder 未报 ready 就退出')))
-      holder.stdout.once('data', resolve)
-    })
+    await waitForHolderReady(holder)
     const result = runPrune(repo)
     const output = `${result.stdout}\n${result.stderr}`
     assert.equal(result.status, 0, `prune 异常退出:\n${output}`)
