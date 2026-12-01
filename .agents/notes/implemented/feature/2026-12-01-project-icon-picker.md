@@ -9,10 +9,10 @@ Status: implemented
 ## Decision
 
 - **图标是项目记录的可选字段**：`icon: { kind: 'glyph' | 'emoji', value }`，缺省即默认字形。清掉自定义图标时把字段写成 `undefined`，落盘记录里不留冗余字段。
-- **只支持两类形态**：九宫格内置字形，或单个 emoji。内置字形清单与客户端内联路径分处两份文件、由单测比对；emoji 要求恰好一个字形簇（`Intl.Segmenter`），并且真的带图形表现，单个数字/字母不算。
+- **只支持两类形态**：宿主线稿字形，或单个 emoji。字形清单在 `src/shared/project-icons.js`，路径数据拆到 `src/client/project-icon-glyphs.js`，由单测比对；emoji 要求恰好一个字形簇（`Intl.Segmenter`），并且真的带图形表现，单个数字/字母不算。
 - **校验两端共用一份**：`src/shared/project-icons.js` 的 `normalizeProjectIcon` 同时被宿主写通道与浏览器浮层调用。界面先拦一次只是即时反馈，写入边界仍在宿主侧。
 - **入口在项目行「更多」菜单**：菜单项「更改图标」打开选择浮层；点选只改草稿，点「保存」才落盘，避免挑图标时每点一次写一次。
-- **浮层分成九宫格内置图标与 emoji 两块**：内置图标 3×3，emoji 有快捷行与自由输入；外壳复用 `modal-shell.js`（与宿主 Modal 同源），材质、圆角、选中色全走 `--dsw-*` 变量。
+- **浮层是紧凑的 12 列图标库**：标题、图标 / Emoji 切换与关闭同一行，69 个 32px 方格，无搜索、无大预览；选中态只留一块浅灰底。Emoji 页保留自由输入和 40 个快捷项，输入框前不放 emoji 预览。外壳复用 `modal-shell.js`（与宿主 Modal 同源），材质、圆角、选中色全走 `--dsw-*` 变量。
 - **项目行与会话标签栏共用同一渲染**：标签栏的 leader 标签也读 `project.icon`，只改左栏会让两处显示不一致。
 - **渲染前做读取归一**：未知字形、坏形状与旧版本写入都退回默认字形，不让一条坏记录把整个项目区块渲染失败；项目列表刷新比较里包含 `icon`，否则改完图标要等下一次轮询才生效。
 - **不加图片上传**：图标以纯文本存进 `projects.json`，没有文件、没有额外路由，跨端同步就是项目记录本身。
@@ -27,11 +27,11 @@ Status: implemented
 
 ## Consequences
 
-- 内置字形与宿主 `ui-primitives` 的图标数据继续耦合；新增字形要同时补 `src/shared/project-icons.js` 与 `src/client/icons.js`，单测会拦住漏改。
+- 内置字形与宿主 `ui-primitives` 的图标数据继续耦合；新增字形要同时补 `src/shared/project-icons.js`、`src/client/project-icon-glyphs.js`、名字表与 8 种语言的 locale，单测与 locale 门禁会拦住漏改。
 - emoji 的显示形态随系统字体与平台，跨机器可能不同；这是不做图片上传的代价。
 - 浮层与项目行都只多一个可选字段，项目注册表体积增长约为每个项目几十字节。
 - 收益：每个项目终于有一个稳定的视觉标识，左栏项目多时不必只靠名字找。
 
 ## Testing
 
-`tests/project-icons.test.js` 覆盖两类图标的归一、拒绝路径与 `icons.js` 清单一致性；`tests/projects-store.test.js` 覆盖写入与清除；`tests/projects-service.test.js`、`tests/projects-remote.test.js` 覆盖写通道；`tests/project-panel.test.js` 覆盖菜单入口、刷新比较与项目行/标签栏的渲染接线。浏览器行为由 `tests/e2e/project-icon.e2e.js` 覆盖：改 emoji → 内置字形 → 恢复默认，并读 `projects.json` 验证落盘。
+`tests/project-icons.test.js` 覆盖两类图标的归一、拒绝路径、路径数据与名字表 / locale 的一致性；`tests/projects-store.test.js` 覆盖写入与清除；`tests/projects-service.test.js`、`tests/projects-remote.test.js` 覆盖写通道；`tests/project-panel.test.js` 覆盖菜单入口、刷新比较与项目行/标签栏的渲染接线。浏览器行为由 `tests/e2e/project-icon.e2e.js` 覆盖：改 emoji → 内置字形 → 恢复默认，并读 `projects.json` 验证落盘。

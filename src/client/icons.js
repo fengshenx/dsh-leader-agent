@@ -10,23 +10,25 @@
  * 因此这里内联需要的字形路径。字形照宿主 `dsh-client-ui-primitives` 的组件
  * 路径内联（`0.2.1-rc.5` 在 `icons/index.tsx`，regular 字重、描边 1px）；
  * `artwork.ts` 的 sprite 重构从 `0.2.2-alpha.2+` 起才有，按 rc.5 对照
- * `artwork.ts` 会找不到文件。内联本身不依赖宿主版本，锚点只为可追溯；代价是
- * 宿主改图标时本仓要同步——这条耦合与「手写 Typert 协议形状」同类，已记在
- * note 的边界段。
+ * `artwork.ts` 会找不到文件。项目图标库里扩出来的一批放在
+ * `project-icon-glyphs.js`，结构相同，只是拆开避免主表过长。内联本身不依赖宿主
+ * 版本，锚点只为可追溯；代价是宿主改图标时本仓要同步——这条耦合与「手写
+ * Typert 协议形状」同类，已记在 note 的边界段。
  *
  * @module dsh-leader-agent/client/icons
  */
 
 import { createElement } from 'react'
+import { PROJECT_ICON_GLYPHS_ARTWORK } from './project-icon-glyphs.js'
 
 /** regular 字重的描边宽度，与宿主 `ICON_REGULAR_STROKE` 一致。 */
 const STROKE_WIDTH = 1
 
 /**
- * 字形表：路径数据 + 默认边长。
+ * 字形表：路径/形状数据 + 默认边长。
  *
- * `stroke` 为 true 的路径用描边（宿主 SVG 根节点带 `fill="none"`），其余用
- * 填充。
+ * `shapes` 支持 `path` / `rect` / `circle`；`fill` 为 true 的形状用填充，其余
+ * 用描边（宿主 SVG 根节点带 `fill="none"`）。老条目保留 `paths` 简写。
  */
 const GLYPHS = {
   // 应用格子：项目行首是 leader 会话的入口，用它替代目录图标——目录图标与宿主
@@ -234,6 +236,7 @@ const GLYPHS = {
       { d: 'M12.4 10.6C13.9 11.3 15 12.6 15 14.5' },
     ],
   },
+  ...PROJECT_ICON_GLYPHS_ARTWORK,
 }
 
 /**
@@ -242,12 +245,15 @@ const GLYPHS = {
  * @param {string} glyph - 字形名，如 `apps-add-outline`
  * @param {object} [options] - 选项
  * @param {number} [options.size] - 边长，默认取字形自带值
+ * @param {number} [options.strokeWidth] - 描边宽度，默认取宿主 regular 字重
  * @returns {object} React 元素
  */
 export function productIcon(glyph, options = {}) {
   const artwork = GLYPHS[glyph]
   if (artwork === undefined) throw new Error(`未知图标字形：${glyph}`)
   const size = options.size ?? artwork.size
+  const strokeWidth = options.strokeWidth ?? STROKE_WIDTH
+  const shapes = artwork.shapes ?? artwork.paths.map((path) => ({ tag: 'path', ...path }))
   return createElement(
     'svg',
     {
@@ -259,15 +265,24 @@ export function productIcon(glyph, options = {}) {
       focusable: 'false',
       style: { flex: 'none', display: 'block' },
     },
-    ...artwork.paths.map((path) => createElement('path', {
-      key: path.d,
-      d: path.d,
-      fill: path.fill === true ? 'currentColor' : 'none',
-      stroke: path.fill === true ? 'none' : 'currentColor',
-      strokeWidth: STROKE_WIDTH,
-      strokeLinecap: 'round',
-      strokeLinejoin: 'round',
-      opacity: path.opacity,
-    })),
+    ...shapes.map((shape, index) => {
+      const {
+        tag = 'path', fill, opacity, fillRule, clipRule,
+        strokeMiterlimit, strokeLinecap, strokeLinejoin, ...attributes
+      } = shape
+      return createElement(tag, {
+        key: attributes.d ?? `${tag}-${index}`,
+        ...attributes,
+        fill: fill === true ? 'currentColor' : 'none',
+        stroke: fill === true ? 'none' : 'currentColor',
+        strokeWidth,
+        strokeLinecap: strokeLinecap ?? 'round',
+        strokeLinejoin: strokeLinejoin ?? 'round',
+        strokeMiterlimit,
+        fillRule,
+        clipRule,
+        opacity,
+      })
+    }),
   )
 }

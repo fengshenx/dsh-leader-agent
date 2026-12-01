@@ -87,6 +87,12 @@ const STYLE_TEXT = `
   max-height: 80vh;
 }
 
+.dsh-leader-agent-modal-dialog-compact {
+  gap: 0;
+  padding: 0;
+  border-radius: var(--dsw-radius-lg);
+}
+
 @keyframes dsh-leader-agent-modal-enter {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -279,6 +285,8 @@ function focusWithoutRing(element) {
  * @param {object} [props.footer] - 页脚
  * @param {boolean} [props.headless] - 内容自带头部时置真，外壳只渲染卡片
  * @param {boolean} [props.wide] - 宽卡片（详情浮层）
+ * @param {number} [props.width] - 卡片宽度上限（px）；缺省按 wide 的 560 / 常规 380
+ * @param {boolean} [props.compact] - 紧凑卡片：去掉内容 gap、内边距与面板圆角
  * @param {HTMLElement | null} [props.restoreFocus] - 关闭后焦点落点；缺省回落到打开前的活动元素
  * @returns {object | null} React 元素；未打开时 null
  */
@@ -292,6 +300,8 @@ export function ModalShell({
   footer = null,
   headless = false,
   wide = false,
+  width,
+  compact = false,
   restoreFocus = null,
 }) {
   const dialog = useRef(null)
@@ -363,7 +373,8 @@ export function ModalShell({
     createElement('div', {
       ref: dialog,
       tabIndex: -1,
-      className: `dsh-leader-agent-modal-dialog${wide ? ' dsh-leader-agent-modal-dialog-wide' : ''}`,
+      className: `dsh-leader-agent-modal-dialog${wide ? ' dsh-leader-agent-modal-dialog-wide' : ''}${compact ? ' dsh-leader-agent-modal-dialog-compact' : ''}`,
+      style: width === undefined ? undefined : { width: `min(${width}px, 100%)` },
       role: 'dialog',
       'aria-modal': 'true',
       'aria-label': title,

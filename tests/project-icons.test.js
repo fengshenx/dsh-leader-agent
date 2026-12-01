@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { PROJECT_ICON_GLYPHS_ARTWORK } from '../src/client/project-icon-glyphs.js'
+import { PROJECT_ICON_LABEL_KEYS } from '../src/client/project-icon-labels.js'
 import {
   DEFAULT_PROJECT_ICON,
   DEFAULT_PROJECT_ICON_GLYPH,
@@ -17,18 +19,28 @@ import {
 const clientRoot = join(dirname(fileURLToPath(import.meta.url)), '..', 'src/client')
 const iconsPath = join(clientRoot, 'icons.js')
 const pickerPath = join(clientRoot, 'project-icon-picker.js')
+const localePath = join(dirname(fileURLToPath(import.meta.url)), '..', 'locale/en.json')
 
-test('内置字形清单与客户端图标表、选择面板逐项对应', () => {
+test('内置字形清单与客户端图标表、名字表逐项对应', () => {
   const source = readFileSync(iconsPath, 'utf8')
   const picker = readFileSync(pickerPath, 'utf8')
+  const locale = JSON.parse(readFileSync(localePath, 'utf8'))
   for (const glyph of PROJECT_ICON_GLYPHS) {
-    assert.match(source, new RegExp(`'${glyph}': \\{`), `icons.js 缺少字形 ${glyph}`)
-    assert.match(
-      picker,
-      new RegExp(`'${glyph}': 'project\\.icon\\.glyph\\.`),
-      `选择面板缺少字形 ${glyph} 的名字`,
+    const artwork = Object.hasOwn(PROJECT_ICON_GLYPHS_ARTWORK, glyph)
+    assert.equal(
+      artwork || new RegExp(`'${glyph}': \\{`).test(source),
+      true,
+      `客户端图标表缺少字形 ${glyph}`,
+    )
+    assert.equal(
+      typeof locale.ui[PROJECT_ICON_LABEL_KEYS[glyph]],
+      'string',
+      `en 字典缺少 ${glyph} 的名字`,
     )
   }
+  assert.deepEqual(Object.keys(PROJECT_ICON_LABEL_KEYS), [...PROJECT_ICON_GLYPHS])
+  assert.match(source, /PROJECT_ICON_GLYPHS_ARTWORK/)
+  assert.match(picker, /PROJECT_ICON_LABEL_KEYS/)
   assert.equal(PROJECT_ICON_GLYPHS.includes(DEFAULT_PROJECT_ICON_GLYPH), true)
   assert.deepEqual(DEFAULT_PROJECT_ICON, { kind: 'glyph', value: DEFAULT_PROJECT_ICON_GLYPH })
 })
