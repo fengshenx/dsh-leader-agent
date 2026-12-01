@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   readlinkSync, realpathSync, rmSync, statSync, writeFileSync,
@@ -14,6 +14,7 @@ import { syncShadowHome } from '../scripts/desktop-shadow.mjs'
 import { LEADER_AGENT_PACKAGE, WEB_APP_BUNDLE } from '../scripts/dev-plan.mjs'
 
 const SCRIPT_DIR = dirname(fileURLToPath(new URL('../scripts/desktop.mjs', import.meta.url)))
+const LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 
 /**
  * 造一套能跑真实脚本的假树：`scripts/` 整份复制过去，树根按指定形态放 `.git`。
@@ -152,6 +153,24 @@ function snapshotTree(root) {
 }
 
 /**
+ * best-effort 注销本次假 app 的 LaunchServices 登记。
+ *
+ * 只传本次生成的 bundle 路径，不碰历史/并发测试的登记；注销失败不改变测试结论，
+ * 因为记录清理不是被测行为，但会写出诊断，避免系统数据库继续线性增长。
+ *
+ * @param {string} bundle - 本次生成的 .app 绝对路径
+ * @returns {void}
+ */
+function unregisterFakeApp(bundle) {
+  if (process.platform !== 'darwin' || !existsSync(LSREGISTER)) return
+  const result = spawnSync(LSREGISTER, ['-u', bundle], { encoding: 'utf8', timeout: 5_000 })
+  if (result.error === undefined && result.status === 0) return
+  const detail = (result.stderr ?? '').trim() || (result.stdout ?? '').trim() || result.error?.message || `退出码 ${result.status}`
+  // 注销失败只记录，不让清理改变测试结果。
+  console.warn(`假 app 的 LaunchServices 登记注销失败（${bundle}）：${detail}`)
+}
+
+/**
  * 造一个能接收 `open --env DSH_HOME=...` 的假 .app：把环境写进 capture，并在
  * `$DSH_HOME/sessions` 写一个文件，模拟应用使用数据根。
  *
@@ -160,17 +179,22 @@ function snapshotTree(root) {
  * @returns {string} .app 绝对路径
  */
 function writeFakeApp(root, capturePath) {
-  const bundle = join(root, 'DshProbeStart.app')
+  // LaunchServices 按 bundle id 识别应用：固定 id 会让同机旧的探针/真实启动
+  // 互相判成「already running」，`open --env` 于是丢掉 DSH_HOME。每次造 app
+  // 都用唯一 id、唯一路径与唯一可执行文件名，避免撞上别的测试或上次残留。
+  const suffix = randomUUID().replaceAll('-', '')
+  const executableName = `DshProbeStart-${suffix}`
+  const bundle = join(root, `${executableName}.app`)
   mkdirSync(join(bundle, 'Contents', 'MacOS'), { recursive: true })
   writeFileSync(join(bundle, 'Contents', 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>DshProbeStart</string>
-<key>CFBundleIdentifier</key><string>local.dsh.probe-start</string>
+<key>CFBundleExecutable</key><string>${executableName}</string>
+<key>CFBundleIdentifier</key><string>local.dsh.probe-start.${suffix}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 `)
-  const executable = join(bundle, 'Contents', 'MacOS', 'DshProbeStart')
+  const executable = join(bundle, 'Contents', 'MacOS', executableName)
   writeFileSync(executable, `#!/bin/sh
 printf '%s' "$DSH_HOME" > '${capturePath}'
 mkdir -p "$DSH_HOME/sessions"
@@ -179,6 +203,28 @@ printf '{}\\n' > "$DSH_HOME/sessions/app-write.json"
   chmodSync(executable, 0o755)
   return bundle
 }
+
+test('假 .app 每次使用唯一 bundle id 与路径，避免 LaunchServices 互相识别', (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsk-desktop-probe-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const first = writeFakeApp(root, join(root, 'capture-a.txt'))
+  const second = writeFakeApp(root, join(root, 'capture-b.txt'))
+  const info = (app) => readFileSync(join(app, 'Contents', 'Info.plist'), 'utf8')
+  const executable = (app) => {
+    const match = /<key>CFBundleExecutable<\/key><string>([^<]+)<\/string>/.exec(info(app))
+    assert.ok(match, `Info.plist 缺少 CFBundleExecutable: ${app}`)
+    return match[1]
+  }
+
+  assert.notEqual(first, second)
+  assert.match(info(first), /local\.dsh\.probe-start\.[0-9a-f]{32}/)
+  assert.match(info(second), /local\.dsh\.probe-start\.[0-9a-f]{32}/)
+  // 可执行名和 bundle 路径各自唯一：只回退 executable 名时，这条独立断言仍会红。
+  assert.notEqual(executable(first), executable(second))
+  assert.match(executable(first), /^DshProbeStart-[0-9a-f]{32}$/)
+  assert.match(executable(second), /^DshProbeStart-[0-9a-f]{32}$/)
+  assert.notEqual(info(first), info(second))
+})
 
 /**
  * 造一个 no-op 的 `npm`，让启动用例跳过真实客户端构建。
@@ -239,11 +285,12 @@ const WRITE_WAIT_SECONDS = (WRITE_WAIT_ATTEMPTS * WAIT_INTERVAL_MS) / 1000
  * @returns {Promise<'delivered' | 'unsupported'>} 变量是否投递成功
  * @throws {Error} `open` 失败或探针 app 在预算内没有启动
  */
-async function launchServicesDeliversEnv(root) {
+async function launchServicesDeliversEnv(root, t) {
   const probeRoot = join(root, 'open-env-probe')
   mkdirSync(probeRoot, { recursive: true })
   const capture = join(probeRoot, 'captured-home.txt')
   const app = writeFakeApp(probeRoot, capture)
+  t.after(() => unregisterFakeApp(app))
   const sentinel = join(probeRoot, 'probe-home')
   const result = spawnSync('open', ['--env', `DSH_HOME=${sentinel}`, '-n', '-a', app], { encoding: 'utf8' })
   const complaint = (result.stderr ?? '').trim()
@@ -467,22 +514,27 @@ test('假 .app 启动：dev 写 dev 根，prod 写日常根，再跑 dev 日常�
   }
   const { tree, home, root } = makeFixture(t, { gitMarker: 'dir' })
   // 只有「app 已拉起但 --env 丢失」才 skip；open 失败或探针没起来会抛错，不能当成能力判定。
-  const probe = await launchServicesDeliversEnv(root)
+  const probe = await launchServicesDeliversEnv(root, t)
   if (probe === 'unsupported') {
     t.skip('本机 LaunchServices 已拉起 app 但不投递 open --env（沙箱、无 GUI 会话或系统限制）；真实启动用例跳过，请在桌面会话单跑本用例复核 npm run desktop')
     return
   }
   const daily = seedDailyProfile(home)
   const capture = join(root, 'captured-home.txt')
-  const fakeApp = writeFakeApp(root, capture)
   const fakeBin = writeFakeNpm(root)
-  const env = {
-    DSH_DESKTOP_APP: fakeApp,
-    PATH: `${fakeBin}:${process.env.PATH}`,
+  // 每次启动换一份唯一 .app：同一 bundle id 连开 dev/prod 时，LaunchServices
+  // 会把上一次实例判成仍在跑，`open --env` 就被拒绝（stderr 非空）。
+  const envForLaunch = () => {
+    const fakeApp = writeFakeApp(root, capture)
+    t.after(() => unregisterFakeApp(fakeApp))
+    return {
+      DSH_DESKTOP_APP: fakeApp,
+      PATH: `${fakeBin}:${process.env.PATH}`,
+    }
   }
 
   // dev：应用拿到的必须是 dev 根，写进去的会话不能进日常根。
-  let result = runDesktop({ tree, home, env })
+  let result = runDesktop({ tree, home, env: envForLaunch() })
   assert.equal(result.status, 0, `desktop 失败:\n${result.stdout}\n${result.stderr}`)
   await waitForContent(capture, join(tree, '.dev', 'desktop-home'))
   await waitForPath(join(tree, '.dev', 'desktop-home', 'sessions', 'app-write.json'))
@@ -490,7 +542,7 @@ test('假 .app 启动：dev 写 dev 根，prod 写日常根，再跑 dev 日常�
 
   // prod：影子根不同，应用写日常 sessions（这是 prod 的预期）。
   rmSync(capture, { force: true })
-  result = runDesktop({ tree, home, env, args: ['--prod'] })
+  result = runDesktop({ tree, home, env: envForLaunch(), args: ['--prod'] })
   assert.equal(result.status, 0, `desktop:prod 失败:\n${result.stdout}\n${result.stderr}`)
   await waitForContent(capture, join(tree, '.dev', 'desktop-prod-home'))
   await waitForPath(join(daily, 'sessions', 'app-write.json'))
@@ -499,7 +551,7 @@ test('假 .app 启动：dev 写 dev 根，prod 写日常根，再跑 dev 日常�
 
   // prod 建过影子后跑 dev：仍写 dev 根，日常数据（含 prod 刚写的 app-write）不变。
   rmSync(capture, { force: true })
-  result = runDesktop({ tree, home, env })
+  result = runDesktop({ tree, home, env: envForLaunch() })
   assert.equal(result.status, 0, `desktop 失败:\n${result.stdout}\n${result.stderr}`)
   await waitForContent(capture, join(tree, '.dev', 'desktop-home'))
   await waitForPath(join(tree, '.dev', 'desktop-home', 'sessions', 'app-write.json'))
