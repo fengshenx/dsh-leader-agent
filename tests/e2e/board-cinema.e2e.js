@@ -600,6 +600,9 @@ test('工作模式默认：设置页切到炫酷后 rail 由卡片驱动，reloa
     '2 个槽位保留失败',
     '多条错误应折叠成计数摘要',
   )
+  const retainErrorRows = await retainStatus.locator('details > div').count()
+  console.log(`[e2e] 保留失败状态条 details 行数 ${retainErrorRows}`)
+  assert.equal(retainErrorRows, 2, '摘要计数应等于实际错误条数')
   const retainErrors = await leaderBoard.getAttribute('data-retain-errors')
   assert.ok(retainErrors?.includes(UNKNOWN_RETAIN_DEV), `data-retain-errors 缺 dev 原因：${retainErrors}`)
   assert.ok(retainErrors?.includes(UNKNOWN_RETAIN_REVIEW), `data-retain-errors 缺 review 原因：${retainErrors}`)

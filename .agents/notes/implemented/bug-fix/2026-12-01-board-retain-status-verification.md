@@ -12,7 +12,8 @@ PR #245 给看板加了「槽位保留失败」状态条（`role="status"` + `da
 - `watchProblems` 增加可选的 `expectedConsoleErrors`：只放行本场景自己制造的、按完整前缀与会话 id 锚定的 `看板无法保留会话 … unknown session …` console.error；pageerror 仍一律失败，其它 console.error 仍失败。
 - **多条失败折叠**：状态条改成 `<details>` + 计数摘要（本地化 `board.retainErrors.summary`），原因仍在展开内容里逐条列出；`data-retain-errors` 属性保留完整原因，供测试/诊断。
 - **错误文案保持原始技术错误**：状态条是排障面，宿主错误原文与会话 id 是定位所需；只把新增的计数摘要走 locale，不把每条原因套本地化模板。`onError(message, sessionId)` 签名不变。
-- **不接宿主 logger**：`onError` 的出口仍是 console.error + 状态条。客户端 `ctx.logger` 只是浏览器侧 logger，追加 prop 会改变看板 slot 的注入面，却不增加用户可见信息，也没有可持久化的宿主日志收益；不为完整性改架构。
+- **不接宿主 logger（判断是收益低，不是成本高）**：`onError` 的出口仍是 console.error + 状态条。客户端 `ctx.logger` 只是浏览器侧 logger，追加 prop 会改变看板 slot 的注入面，却不增加用户可见信息，也没有可持久化的宿主日志收益；不为完整性改架构。
+- **`role="status"` 留在容器上**：live region 需要覆盖整条状态；闭合时 AX 树只暴露 `<summary>` 摘要，展开后才出现原因。把 role 放到 `<summary>` 上会覆盖 disclosure 的控件语义，因此保持容器角色；e2e 断言的就是容器上的 `role="status"`。
 
 ## Alternatives considered
 
@@ -31,6 +32,7 @@ PR #245 给看板加了「槽位保留失败」状态条（`role="status"` + `da
 
 ## Testing
 
-- 选 A：`tests/e2e/board-cinema.e2e.js` 用两个未知槽位触发真实保留失败，断言状态条、计数摘要、展开原因、撤槽消失；临时撤掉状态条渲染 → 场景红（实测）。
+- 选 A：`tests/e2e/board-cinema.e2e.js` 用两个未知槽位触发真实保留失败，断言状态条、计数摘要、`details > div` 行数 = 2、展开原因、撤槽消失；临时撤掉状态条渲染 → 场景红（实测）。
 - `tests/slot-retain.test.js` 补多条失败各自过滤的数据流用例。
+- `tests/e2e-problems.test.js` 单测 `watchProblems`：命中 expected 的 console.error 不进、非命中仍进、pageerror 永不进；把过滤改成「有 expected 就全放行」→ 第一条单测红（实测）。
 - `npm run build:client`；`npm run check`。

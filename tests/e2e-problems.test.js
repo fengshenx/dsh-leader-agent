@@ -67,3 +67,33 @@ test('归集数组可复用：多个页面写同一个 problems', () => {
   assert.match(problems[0], /^pageerror: a\n/)
   assert.match(problems[1], /^pageerror: b\n/)
 })
+
+test('expected 只放行命中的 console.error，不误伤另一条', () => {
+  const page = fakePage()
+  const problems = []
+  watchProblems(page, problems, { expectedConsoleErrors: [/^known: /] })
+  page.emit('console', { type: () => 'error', text: () => 'known: 预期错误' })
+  page.emit('console', { type: () => 'error', text: () => 'other: 不应放行' })
+  assert.deepEqual(problems, ['console.error: other: 不应放行'])
+})
+
+test('没有 expected 时 console.error 照常进 problems', () => {
+  const page = fakePage()
+  const problems = []
+  watchProblems(page, problems)
+  page.emit('console', { type: () => 'error', text: () => 'known: 预期错误' })
+  page.emit('console', { type: () => 'error', text: () => 'other: 不应放行' })
+  assert.deepEqual(problems, [
+    'console.error: known: 预期错误',
+    'console.error: other: 不应放行',
+  ])
+})
+
+test('pageerror 即使有 expected 也永不判绿', () => {
+  const page = fakePage()
+  const problems = []
+  watchProblems(page, problems, { expectedConsoleErrors: [/^known: /] })
+  page.emit('pageerror', new Error('boom'))
+  assert.equal(problems.length, 1)
+  assert.match(problems[0], /^pageerror: boom/)
+})
