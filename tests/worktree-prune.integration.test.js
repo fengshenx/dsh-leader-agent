@@ -187,12 +187,20 @@ test('win32 上 remove 失败且 git 已注销时提示目录与分支', WIN32, 
   const { repo, shared, worktree } = makeFixture(t)
   // 让一个进程把 worktree 作为 cwd：Windows 删不掉仍被当作 cwd 的目录，git 会
   // 先注销登记、再在删目录时失败，稳定复现 S2 分支。
-  const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
+  // 子进程先报 ready，确认它已经把 worktree 固定成 cwd；不用固定 500ms 猜。
+  const holder = spawn(process.execPath, [
+    '-e',
+    "process.stdout.write('ready'); setTimeout(() => {}, 60000)",
+  ], {
     cwd: worktree,
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'ignore'],
   })
   try {
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    await new Promise((resolve, reject) => {
+      holder.once('error', reject)
+      holder.once('close', () => reject(new Error('worktree cwd holder 未报 ready 就退出')))
+      holder.stdout.once('data', resolve)
+    })
     const result = runPrune(repo)
     const output = `${result.stdout}\n${result.stderr}`
     assert.equal(result.status, 0, `prune 异常退出:\n${output}`)

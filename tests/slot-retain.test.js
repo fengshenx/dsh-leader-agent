@@ -50,8 +50,28 @@ function flush() {
 }
 
 /**
- * 等重试定时器真正跑完：0ms 的 setTimeout 会被夹到 1ms，setImmediate 熬不过它。
- * @param {number} [ms] - 等待毫秒数
+ * 轮询到条件成立；超时抛错，避免固定墙钟在负载下不够。
+ *
+ * @param {() => boolean} check - 条件
+ * @param {number} [timeoutMs] - 超时上限
+ * @returns {Promise<void>} 条件成立时兑现
+ */
+async function until(check, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('等待条件超时')
+    // 0ms 的 setTimeout 会被夹到 1ms，setImmediate 熬不过重试定时器。
+    await new Promise((resolve) => { setTimeout(resolve, 1) })
+  }
+}
+
+/**
+ * 反证窗口：取消/销毁后确认没有迟到的重试跑出来。
+ *
+ * 这里没有可观察的「不会再发生」事件，只能观察一段时间内尝试次数不增长；
+ * 这是测时间行为，不能换成等某个条件立即成立。
+ *
+ * @param {number} [ms] - 观察窗口毫秒数
  * @returns {Promise<void>} 兑现
  */
 function waitTimers(ms = 25) {
@@ -179,7 +199,7 @@ test('宿主会话目录晚就绪：未知会话按次数重试，成功后不�
   retention.retryAttempts = 5
   retention.retryDelayMs = 1
   retention.sync(new Set(['s1']))
-  await waitTimers()
+  await until(() => attempts.length >= 3 && retention.timers.size === 0)
   assert.deepEqual(attempts, ['s1', 's1', 's1'])
   assert.equal(retention.entries.size, 1)
   assert.deepEqual(errors, [])
@@ -198,7 +218,7 @@ test('未知会话重试用尽后报告一次，不无限重试', async () => {
     retryDelayMs: 1,
   })
   retention.sync(new Set(['s1']))
-  await waitTimers()
+  await until(() => attempts.length >= 3 && retention.timers.size === 0)
   assert.deepEqual(attempts, ['s1', 's1', 's1'])
   assert.equal(errors.length, 1)
   assert.match(errors[0], /sessions\.retain: unknown session gone/)
@@ -216,6 +236,7 @@ test('槽位撤掉时取消待跑的未知会话重试', async () => {
   })
   retention.sync(new Set(['s1']))
   retention.sync(new Set([]))
+  // 取消后没有完成信号；用一个小窗口确认没有迟到的重试跑出来。
   await waitTimers()
   assert.deepEqual(attempts, ['s1'])
   assert.equal(retention.timers.size, 0)
@@ -233,6 +254,7 @@ test('dispose 后待跑的未知会话重试不再执行', async () => {
   })
   retention.sync(new Set(['s1']))
   retention.dispose()
+  // dispose 清掉定时器后没有完成信号；用一个小窗口确认没有迟到的重试跑出来。
   await waitTimers()
   assert.deepEqual(attempts, ['s1'])
 })
@@ -280,7 +302,7 @@ test('未知会话重试用尽：onError 带上会话与宿主原因', async () 
     retryDelayMs: 1,
   })
   retention.sync(new Set(['root-1']))
-  await waitTimers()
+  await until(() => reports.length >= 1 && retention.timers.size === 0)
   assert.equal(reports.length, 1)
   assert.equal(reports[0].sessionId, 'root-1')
   assert.match(reports[0].message, /sessions\.retain: unknown session root-1/)
