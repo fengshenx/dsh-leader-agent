@@ -407,7 +407,7 @@ export function ProjectIconPicker({ project, onSave, onClose, t }) {
   const initial = readProjectIcon(project?.icon) ?? DEFAULT_PROJECT_ICON
   const [draft, setDraft] = useState(initial)
   const [mode, setMode] = useState(initial.kind === 'emoji' ? 'emoji' : 'icon')
-  const [emojiText, setEmojiText] = useState(initial.kind === 'emoji' ? initial.value : '')
+  const [emojiText, setEmojiText] = useState('')
   const [saving, setSaving] = useState(false)
   const [validationError, setValidationError] = useState('')
   const [saveError, setSaveError] = useState('')
@@ -427,7 +427,15 @@ export function ProjectIconPicker({ project, onSave, onClose, t }) {
     setMode(next)
     setValidationError('')
     setSaveError('')
-    setEmojiText(next === 'emoji' && draft.kind === 'emoji' ? draft.value : '')
+    if (next !== 'emoji') return
+    const text = emojiText.trim()
+    if (text === '') return
+    const parsed = normalizeProjectIcon('emoji', text)
+    if (!parsed.ok) {
+      setValidationError(t('project.icon.error.emoji'))
+      return
+    }
+    setDraft({ kind: 'emoji', value: text })
   }
 
   /**
@@ -449,7 +457,8 @@ export function ProjectIconPicker({ project, onSave, onClose, t }) {
    */
   const chooseEmoji = (emoji) => {
     setDraft({ kind: 'emoji', value: emoji })
-    setEmojiText(emoji)
+    // 快捷项是独立选择，不回填输入框；清掉手动输入，避免两个来源打架。
+    setEmojiText('')
     setValidationError('')
     setSaveError('')
   }
@@ -465,6 +474,7 @@ export function ProjectIconPicker({ project, onSave, onClose, t }) {
     const text = value.trim()
     if (text === '') {
       setValidationError('')
+      setDraft(initial)
       return
     }
     const parsed = normalizeProjectIcon('emoji', text)

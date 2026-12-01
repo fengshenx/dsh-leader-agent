@@ -138,13 +138,16 @@ test('项目图标可改成 emoji、内置字形，并可恢复默认', { timeou
   console.log(`[e2e] 图标浮层截图 ${join(artifacts, 'picker-icons.png')}`)
   // 非法输入不能落盘：切到 Emoji 页输入一段文字，保存按钮应禁用，记录保持原样。
   await page.locator('[data-icon-tab="emoji"]').click()
-  await page.locator('.dsh-leader-agent-icon-picker-input').fill('AB')
+  const emojiInput = page.locator('.dsh-leader-agent-icon-picker-input')
+  assert.equal(await emojiInput.inputValue(), '', 'Emoji 输入框初始为空')
+  await emojiInput.fill('AB')
   const pickerError = page.locator('.dsh-leader-agent-icon-picker-error')
   await waitForLocator(pickerError, { description: '非法 emoji 的就地提示', timeoutMs: 10_000 })
   assert.match(await pickerError.textContent(), /一个 emoji/)
   assert.equal(await page.locator('.dsh-leader-agent-icon-picker-save').isDisabled(), true, '非法输入时保存按钮应禁用')
   assert.equal(storedIcon(second.home), undefined, '非法输入不应写盘')
   await page.locator('.dsh-leader-agent-icon-picker-emoji[data-icon-emoji="🚀"]').click()
+  assert.equal(await emojiInput.inputValue(), '', '选择快捷 emoji 不应回填输入框')
   assert.equal(await pickerError.count(), 0, '重新选择后错误提示应消失')
   await page.screenshot({ path: join(artifacts, 'picker-emoji.png') })
   console.log(`[e2e] 图标浮层 emoji 截图 ${join(artifacts, 'picker-emoji.png')}`)
@@ -177,6 +180,11 @@ test('项目图标可改成 emoji、内置字形，并可恢复默认', { timeou
   // 第二步：改成内置字形（数据库图标是 5 条 path，能与默认的 4 条区分开）。
   // 当前记录是 emoji，浮层默认停在 Emoji 页；先切回图标库。
   await openIconPicker(page, row)
+  assert.equal(
+    await page.locator('.dsh-leader-agent-icon-picker-input').inputValue(),
+    '',
+    '重新打开时也不把当前 emoji 回填到输入框',
+  )
   await page.locator('[data-icon-tab="icon"]').click()
   await page.locator('.dsh-leader-agent-icon-picker-tile[data-icon-glyph="database-outline"]').click()
   await page.locator('.dsh-leader-agent-icon-picker-save').click()
