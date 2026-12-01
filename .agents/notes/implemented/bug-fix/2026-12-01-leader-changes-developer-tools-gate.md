@@ -6,7 +6,7 @@ Status: implemented
 
 `leader-changes` 的全量 e2e 在 `tests/e2e/leader-changes.e2e.js:193` 等 `[data-changed-files]` 超时，页面读数 `count:0 / inDom:false`，但项目与看板都正常。宿主版本是 `dsh 0.2.2-rc.2`；`[data-changed-files]` 没有改名，选择器本身没坏。
 
-根因是宿主给改动文件卡片加了一个偏好开关：`@deepseek-ai/dsh-client-ui-deliverables` 只有在 `ctx.configForms.developerTools.enabled` 为 true 时才渲染它；宿主 `dsh-client-ui-settings` 的说明是「Host-backed clients 在首个 accepted schema-resolved 值到达前保持开发者功能关闭；首次响应缺失或失败不会启用」。`leader-changes` 从空的 e2e 数据根起实例，场景没有打开这个开关，也没有等 settings 描述就绪，于是卡片从未进入 DOM。把 e2e 源 profile 的 `ui-settings.enabled` 临时设为 false 可以复现同一读数，确认是前置条件而不是点击竞态或 `sessions.retain`。
+根因是宿主给改动文件卡片加了一个偏好开关：`@deepseek-ai/dsh-client-ui-deliverables` 只有在 `ctx.configForms.developerTools.enabled` 为 true 时才渲染它；宿主 `dsh-client-ui-settings` 的说明是「Host-backed clients 在首个 accepted schema-resolved 值到达前保持开发者功能关闭；首次响应缺失或失败不会启用」。e2e 的源 profile 可能带 `ui-settings.enabled=false`（本次复现就是从源 profile 继承的偏好），空数据根本身不会产生这个值；场景没有显式打开开关，也没有等 settings 描述就绪，于是卡片从未进入 DOM。显式打开才是确定性前置，不能把「空数据根默认开启」当成前提。把 e2e 源 profile 的 `ui-settings.enabled` 临时设为 false 可以复现同一读数，确认是前置条件而不是点击竞态或 `sessions.retain`。
 
 ## Decision
 

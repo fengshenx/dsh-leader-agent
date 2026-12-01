@@ -121,7 +121,7 @@ e2e 默认按整机负载自动放大等待：`resolveBudgetScale() = min(4, max
 1. 记下失败文件、退出码、`TimeoutError` 的 locator 与目标/页面读数；保留完整输出，别用 `grep` / `head` 过滤。
 2. **先看截图**：`.dev/e2e-artifacts/<场景>-<pid>/final.png`（关闭前最后一帧）与场景自己的步骤图，确认界面到底停在哪。
 3. 再看断言与 `problems`（pageerror / console.error）、`instance.logs`、`mock.requests`；按[技能的失败诊断](../.agents/skills/e2e-scenarios/SKILL.md#失败诊断)区分「数据没到」与「渲染错了」。
-4. 空载下 `npm run e2e:one <场景>`。**单跑通过不等于修好**：必须把场景、症状、单跑结果和日期登记到下面的已知 flake 表，并追根因；没有根因就不能把「调大等待」当成修复。
+4. 空载下单跑。**单跑通过不等于修好**：把场景、症状、结果和日期登记到已知 flake 表并追根因；没有根因不能把「调大等待」当修复。
 
 ### 已知 flake
 
@@ -133,7 +133,9 @@ e2e 默认按整机负载自动放大等待：`resolveBudgetScale() = min(4, max
 | `avatar` | 用 `getByText('avatar')` 点文本而不是项目行，且没有就绪/选中确认；高 load 时回报气泡不出现 | 失败读数先看点击前后是否选中；改为绑定 `.project-row` 后 `openProject` | 是（openProject） | 2026-11-27 |
 | `session-tabs`（多会话） | `instance.logs` 出现 `sessions.retain: unknown session`，切换/清理后常伴随等待失败 | 空载单跑通过且日志不再复现才算环境 flake；日志仍在则不是「已修」 | 否（#200，宿主生命周期，待确认） | 2026-11-20 |
 
-`sessions.retain: unknown session` 仍可能命中上述场景；这是 #200 宿主问题，仍由 `watchProblems` 留红。
+`sessions.retain: unknown session` 是 #200 宿主问题，仍由 `watchProblems` 留红。
+
+**宿主开关耦合**：`leader-changes` 依赖 `ui-settings.enabled`（「显示代码工作视图」）；场景显式打开，宿主改文案/开关语义时会红。
 
 登记不等于放行：同一场景连续两次空载单跑都失败，按回归处理，不再引用本表。
 
@@ -141,7 +143,7 @@ e2e 默认按整机负载自动放大等待：`resolveBudgetScale() = min(4, max
 
 `waitFor()` / `waitForLocator()` 的默认 **15 秒是代码里的默认值，不是不可改的协议**：调用点可传 `timeoutMs`，首次启动的元素（输入框、项目行、工作区行）显式给 20 秒；测试级上限是 `scenarioTimeout()`（默认 90 秒，`session-tabs` 150 秒）。两者都乘自动倍率（load / 核数，封顶 4）；`E2E_BUDGET_SCALE` 显式覆盖自动值，适合固定预算与 2 核 CI。
 
-**该调**：确认是慢机或 CI 核数不足，空载仍稳定慢；用倍率整体放大，读数写进 PR。**不该调**：单个 flaky 场景、元素没渲染、选择器等错、数据没到——这些加秒数只会把失败拖长并掩盖根因；不写 60/90 秒的单点预算，也不靠重试变绿。**交互竞态靠「等就绪 + 点到选中」，不靠加秒**：`openProject()` 先等 `data-dead` 为空，再点到 `data-selected`，失败读数带 `dead` / `selected` / `aria-current`。
+**该调**：确认慢机或 CI 核数不足、空载仍稳定慢，才用倍率整体放大并写进 PR。**不该调**：单个 flaky、元素没渲染、选择器等错、数据没到；加秒只会拖长失败、掩盖根因。交互竞态靠「等就绪 + 点到选中」：`openProject()` 等 `data-dead` 为空再点到 `data-selected`，失败读数带 `dead` / `selected` / `aria-current`。
 
 ### 不覆盖
 
