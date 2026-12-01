@@ -28,13 +28,13 @@ import {
 /** 样式表 id；已存在时按内容刷新，见 `style-sheet.js`。 */
 const STYLE_ID = 'dsh-leader-agent-project-icon-picker'
 
-/** 常用 emoji；5 列 5 行，和输入框一起占与图标库相同的高度，输入框仍接受任意单个 emoji。 */
+/** 常用 emoji；12 列 5 行共 60 个，和输入框一起占与图标库相同的高度，输入框仍接受任意单个 emoji。 */
 const EMOJI_OPTIONS = Object.freeze([
-  '🚀', '📁', '🧪', '🎨', '⚙️',
-  '📊', '🤖', '🌱', '💡', '🔧',
-  '🧭', '🛠️', '📦', '🌐', '🎯',
-  '🧩', '📝', '🔍', '🧠', '⚡️',
-  '🐛', '📚', '🔒', '💬', '☁️',
+  '🚀', '📁', '🧪', '🎨', '⚙️', '📊', '🤖', '🌱', '💡', '🔧', '🧭', '🛠️',
+  '📦', '🌐', '🎯', '🧩', '🪄', '📝', '🔍', '🧠', '⚡️', '🛰️', '🧱', '🏗️',
+  '🔭', '🧬', '🧮', '🗂️', '🗓️', '📌', '🧵', '🧰', '🪛', '🧲', '🫧', '🪐',
+  '🛸', '🧿', '🎛️', '🗺️', '🧑‍💻', '🐛', '📚', '🔒', '💬', '☁️', '📈', '🧹',
+  '🛒', '🏷️', '📎', '🖇️', '📋', '📄', '📑', '🗃️', '🗄️', '🔖', '🎫', '🧾',
 ])
 
 const STYLE_TEXT = `
@@ -163,8 +163,9 @@ const STYLE_TEXT = `
   display: grid;
   flex: 1;
   min-height: 0;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(12, 32px);
   gap: 4px;
+  justify-content: center;
   margin: 0;
   padding: 0 12px;
   overflow: auto;
@@ -211,8 +212,8 @@ const STYLE_TEXT = `
 }
 
 .dsh-leader-agent-icon-picker-emoji {
-  width: 100%;
-  font-size: 28px;
+  width: 32px;
+  font-size: 18px;
   line-height: 1;
 }
 
@@ -322,18 +323,16 @@ const STYLE_TEXT = `
 }
 
 @media (max-width: 500px) {
-  .dsh-leader-agent-icon-picker-grid {
+  .dsh-leader-agent-icon-picker-grid,
+  .dsh-leader-agent-icon-picker-emoji-grid {
     grid-template-columns: repeat(8, 32px);
   }
 }
 
 @media (max-width: 360px) {
-  .dsh-leader-agent-icon-picker-grid {
+  .dsh-leader-agent-icon-picker-grid,
+  .dsh-leader-agent-icon-picker-emoji-grid {
     grid-template-columns: repeat(7, 32px);
-  }
-
-  .dsh-leader-agent-icon-picker-emoji {
-    font-size: 24px;
   }
 }
 
