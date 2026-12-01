@@ -28,14 +28,13 @@ import {
 /** 样式表 id；已存在时按内容刷新，见 `style-sheet.js`。 */
 const STYLE_ID = 'dsh-leader-agent-project-icon-picker'
 
-/** 常用 emoji；与图标库同为 12 列，72 个正好铺满 6 行，输入框仍接受任意单个 emoji。 */
+/** 常用 emoji；5 列 5 行，和输入框一起占与图标库相同的高度，输入框仍接受任意单个 emoji。 */
 const EMOJI_OPTIONS = Object.freeze([
-  '🚀', '📁', '🧪', '🎨', '⚙️', '📊', '🤖', '🌱', '💡', '🔧', '🧭', '🛠️',
-  '📦', '🌐', '🎯', '🧩', '🪄', '📝', '🔍', '🧠', '⚡️', '🛰️', '🧱', '🏗️',
-  '🔭', '🧬', '🧮', '🗂️', '🗓️', '📌', '🧵', '🧰', '🪛', '🧲', '🫧', '🪐',
-  '🛸', '🧿', '🎛️', '🗺️', '🧑‍💻', '🐛', '📚', '🔒', '💬', '☁️', '📈', '🧹',
-  '🛒', '🏷️', '📎', '🖇️', '📋', '📄', '📑', '🗃️', '🗄️', '🔖', '🎫', '🧾',
-  '🔔', '📣', '📢', '🕹️', '🎮', '🧸', '🎁', '🏆', '🥇', '⭐', '🌟', '🎵',
+  '🚀', '📁', '🧪', '🎨', '⚙️',
+  '📊', '🤖', '🌱', '💡', '🔧',
+  '🧭', '🛠️', '📦', '🌐', '🎯',
+  '🧩', '📝', '🔍', '🧠', '⚡️',
+  '🐛', '📚', '🔒', '💬', '☁️',
 ])
 
 const STYLE_TEXT = `
@@ -128,14 +127,23 @@ const STYLE_TEXT = `
   color: var(--dsw-alias-label-primary);
 }
 
+.dsh-leader-agent-icon-picker-body {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 212px;
+  min-height: 212px;
+}
+
 .dsh-leader-agent-icon-picker-grid {
   display: grid;
+  flex: 1;
+  min-height: 0;
   grid-template-columns: repeat(12, 32px);
   gap: 4px;
   justify-content: center;
-  max-height: 212px;
   margin: 0;
-  padding: 0 12px 2px;
+  padding: 0 12px;
   overflow: auto;
   scrollbar-width: none;
 }
@@ -144,14 +152,22 @@ const STYLE_TEXT = `
   display: none;
 }
 
+.dsh-leader-agent-icon-picker-emoji-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .dsh-leader-agent-icon-picker-emoji-grid {
   display: grid;
-  grid-template-columns: repeat(12, 32px);
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: repeat(5, 64px);
   gap: 4px;
   justify-content: center;
-  max-height: 212px;
   margin: 0;
-  padding: 0 12px 2px;
+  padding: 0 12px;
   overflow: auto;
   scrollbar-width: none;
 }
@@ -196,7 +212,8 @@ const STYLE_TEXT = `
 }
 
 .dsh-leader-agent-icon-picker-emoji {
-  font-size: 18px;
+  width: 64px;
+  font-size: 22px;
   line-height: 1;
 }
 
@@ -204,7 +221,7 @@ const STYLE_TEXT = `
   display: flex;
   align-items: center;
   height: 32px;
-  margin: 0 12px 8px;
+  margin: 0 12px 4px;
   padding: 0 9px;
   border: 1px solid transparent;
   border-radius: var(--dsw-radius-sm);
@@ -311,14 +328,22 @@ const STYLE_TEXT = `
   }
 
   .dsh-leader-agent-icon-picker-emoji-grid {
-    grid-template-columns: repeat(8, 32px);
+    grid-template-columns: repeat(5, 64px);
   }
 }
 
 @media (max-width: 360px) {
-  .dsh-leader-agent-icon-picker-grid,
-  .dsh-leader-agent-icon-picker-emoji-grid {
+  .dsh-leader-agent-icon-picker-grid {
     grid-template-columns: repeat(7, 32px);
+  }
+
+  .dsh-leader-agent-icon-picker-emoji-grid {
+    grid-template-columns: repeat(5, 48px);
+  }
+
+  .dsh-leader-agent-icon-picker-emoji {
+    width: 48px;
+    font-size: 20px;
   }
 }
 
@@ -613,7 +638,7 @@ export function ProjectIconPicker({ project, onSave, onClose, t }) {
 
   const emojiPanel = createElement(
     'div',
-    null,
+    { className: 'dsh-leader-agent-icon-picker-emoji-panel' },
     createElement(
       'div',
       { className: 'dsh-leader-agent-icon-picker-input-row' },
@@ -692,7 +717,11 @@ export function ProjectIconPicker({ project, onSave, onClose, t }) {
         t('project.icon.description', { name: project?.name ?? '' }),
       ),
       header,
-      mode === 'emoji' ? emojiPanel : glyphGrid,
+      createElement(
+        'div',
+        { className: 'dsh-leader-agent-icon-picker-body' },
+        mode === 'emoji' ? emojiPanel : glyphGrid,
+      ),
       error === ''
         ? null
         : createElement(
