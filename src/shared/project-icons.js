@@ -116,11 +116,15 @@ export const MAX_PROJECT_ICON_EMOJI_LENGTH = 32
  */
 const EMOJI_PATTERN = /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\ufe0f?\u20e3/u
 
-/** 字形簇计数器；`Intl.Segmenter` 缺失时退回码点计数。 */
+/** 可复用的字形簇分段器；缺失时见 `graphemeCount` 的降级说明。 */
 let segmenter
 
 /**
  * 数一个字符串有几个字形簇。
+ *
+ * `Intl.Segmenter` 缺失时退回码点计数：ZWJ 家庭 emoji、旗帜、肤色修饰与键帽
+ * 这类多码点 emoji 会被当成多个簇而拒绝保存；单码点 emoji 不受影响。
+ *
  * @param {string} text - 待计数文本
  * @returns {number} 字形簇数
  */
