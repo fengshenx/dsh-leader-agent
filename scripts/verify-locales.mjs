@@ -185,7 +185,14 @@ function placeholdersOf(template) {
   return [...template.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort()
 }
 
-const locales = readLocales()
+let locales
+try {
+  locales = readLocales()
+} catch (error) {
+  console.error('locale 门禁失败（1 项）：')
+  console.error(`- ${error instanceof Error ? error.message : String(error)}`)
+  process.exit(1)
+}
 const reference = locales.find((locale) => locale.code === 'en')
 const problems = []
 

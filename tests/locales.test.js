@@ -6,9 +6,12 @@
  */
 
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { LOCALE_UI, unknownLocaleCodes } from '../src/client/locales.js'
+import { assertNoDuplicateKeys, readLocales } from '../build/locales.mjs'
 import { translator } from './helpers/locale.js'
 
 const en = LOCALE_UI.en
@@ -30,6 +33,93 @@ const SOURCE_UI = Object.fromEntries(HOST_CODES.map((code) => [
 function placeholdersOf(template) {
   return [...template.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort()
 }
+
+test('同一 JSON 对象内重复 key 会被拒绝，并报出文件与两处位置', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-locale-dup-'))
+  try {
+    writeFileSync(join(directory, 'en.json'), `{
+  "meta": {
+    "title": "Test",
+    "description": "Test locale"
+  },
+  "ui": {
+    "a": "x",
+    "a": "y"
+  }
+}
+`)
+    assert.throws(
+      () => readLocales(directory),
+      (error) => {
+        assert.match(error.message, /en\.json: 重复 key "a"/)
+        assert.match(error.message, /第 7 行第 5 列/)
+        assert.match(error.message, /第 8 行第 5 列/)
+        return true
+      },
+    )
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('重复 key 扫描：跨帧、转义 key、值与列号', () => {
+  const cases = [
+    { name: '父对象与子对象同名 key', json: '{"a":{"k":1},"k":2}' },
+    { name: '数组里不同对象同名 key', json: '{"a":[{"k":1},{"k":2}]}' },
+    { name: '兄弟对象同名 key', json: '{"a":{"k":1},"b":{"k":2}}' },
+    { name: '转义 key 解码后相同', json: '{"\\u006b":1,"k":2}', error: /重复 key "k"/ },
+    { name: '反向转义 key 解码后相同', json: '{"k":1,"\\u006b":2}', error: /重复 key "k"/ },
+    { name: '值含花括号后再重复', json: '{"a":"{}","k":1,"k":2}', error: /重复 key "k"/ },
+    { name: '值含转义引号后再重复', json: String.raw`{"a":"\"","k":1,"k":2}`, error: /重复 key "k"/ },
+    { name: '值含反斜杠后再重复', json: String.raw`{"a":"\\","k":1,"k":2}`, error: /重复 key "k"/ },
+    { name: '值含转义花括号后再重复', json: String.raw`{"a":"\u007b","k":1,"k":2}`, error: /重复 key "k"/ },
+    {
+      name: '三处重复的全部位置',
+      json: '{"k":1,"k":2,"k":3}',
+      error: /第 1 行第 2 列.*第 1 行第 8 列.*第 1 行第 14 列/,
+    },
+    {
+      name: '单行列号',
+      json: '{"meta":{"title":"T","description":"D"},"ui":    {"k":1,  "k":2}}',
+      error: /第 1 行第 51 列.*第 1 行第 59 列/,
+    },
+  ]
+  for (const item of cases) {
+    if (item.error === undefined) {
+      assert.doesNotThrow(() => assertNoDuplicateKeys('zz-dup.json', item.json), item.name)
+      continue
+    }
+    assert.throws(
+      () => assertNoDuplicateKeys('zz-dup.json', item.json),
+      (error) => {
+        assert.match(error.message, item.error, item.name)
+        return true
+      },
+      item.name,
+    )
+  }
+})
+
+test('字符串里的花括号与转义不干扰重复 key 检测', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-locale-ok-'))
+  try {
+    writeFileSync(join(directory, 'en.json'), `{
+  "meta": { "title": "Test", "description": "Test locale" },
+  "ui": {
+    "brace": "value { with } braces",
+    "quote": "escaped \\"quote\\"",
+    "unique": "ok"
+  }
+}
+`)
+    const [locale] = readLocales(directory)
+    assert.equal(locale.code, 'en')
+    assert.equal(locale.ui.brace, 'value { with } braces')
+    assert.equal(locale.ui.quote, 'escaped "quote"')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
 
 test('随包字典覆盖宿主注册的 8 种语言', () => {
   assert.deepEqual(Object.keys(LOCALE_UI).sort(), [...HOST_CODES].sort())
