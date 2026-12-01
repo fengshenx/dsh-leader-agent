@@ -23,13 +23,103 @@ export const GENERATED_FILE = join(root, 'src/client/locales.generated.js')
 const LANGUAGE_ID = /^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/
 
 /**
+ * 扫原始 JSON，拒绝同一对象内的重复 key。
+ *
+ * `JSON.parse` 只保留最后一个同名 key，reviver 也看不到前一次；这里在解析前按
+ * 字符状态扫一遍，只记录对象 key，字符串（含 `\"`、`\uXXXX`、花括号）原样跳过。
+ * 位置按 1-based 行列报出，文件路径由调用方给。
+ *
+ * @param {string} label - 报错用的文件路径
+ * @param {string} source - JSON 原文
+ */
+export function assertNoDuplicateKeys(label, source) {
+  const stack = []
+  let index = 0
+  let line = 1
+  let column = 1
+  const advance = () => {
+    if (source[index] === '\n') {
+      line += 1
+      column = 1
+    } else {
+      column += 1
+    }
+    index += 1
+  }
+  /** 读一个 JSON 字符串；调用时 index 指向开引号。 */
+  const readString = () => {
+    const at = { line, column }
+    let raw = source[index]
+    advance()
+    while (index < source.length) {
+      const char = source[index]
+      if (char === '\\') {
+        raw += char
+        advance()
+        if (index < source.length) {
+          raw += source[index]
+          advance()
+        }
+        continue
+      }
+      raw += char
+      advance()
+      if (char === '"') return { value: JSON.parse(raw), ...at }
+    }
+    throw new Error(`${label}: JSON 字符串未闭合`)
+  }
+  while (index < source.length) {
+    const char = source[index]
+    if (char === '{') {
+      stack.push({ type: 'object', keys: new Map(), expectKey: true })
+      advance()
+      continue
+    }
+    if (char === '[') {
+      stack.push({ type: 'array' })
+      advance()
+      continue
+    }
+    if (char === '}' || char === ']') {
+      stack.pop()
+      advance()
+      continue
+    }
+    if (char === '"') {
+      const token = readString()
+      const top = stack[stack.length - 1]
+      if (top?.type === 'object' && top.expectKey) {
+        const first = top.keys.get(token.value)
+        if (first !== undefined) {
+          throw new Error(
+            `${label}: 重复 key ${JSON.stringify(token.value)}`
+            + `（首次第 ${first.line} 行第 ${first.column} 列，重复第 ${token.line} 行第 ${token.column} 列）`,
+          )
+        }
+        top.keys.set(token.value, token)
+        top.expectKey = false
+      }
+      continue
+    }
+    if (char === ',') {
+      const top = stack[stack.length - 1]
+      if (top?.type === 'object') top.expectKey = true
+      advance()
+      continue
+    }
+    advance()
+  }
+}
+
+/**
  * 读入并校验全部语言文件。
  *
+ * @param {string} [directory] - 语言文件目录，测试注入；默认 `LOCALE_DIR`
  * @returns {{ code: string, meta: { title: string, description: string }, ui: Record<string, string> }[]}
  *   按语言码排序的语言文件
  */
-export function readLocales() {
-  const files = readdirSync(LOCALE_DIR, { withFileTypes: true })
+export function readLocales(directory = LOCALE_DIR) {
+  const files = readdirSync(directory, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
     .map((entry) => entry.name)
     .sort()
@@ -37,7 +127,10 @@ export function readLocales() {
   const locales = files.map((file) => {
     const code = file.slice(0, -5)
     if (!LANGUAGE_ID.test(code)) throw new Error(`locale/${file}: 文件名必须是语言 id`)
-    const parsed = JSON.parse(readFileSync(join(LOCALE_DIR, file), 'utf8'))
+    const source = readFileSync(join(directory, file), 'utf8')
+    const parsed = JSON.parse(source)
+    const label = directory === LOCALE_DIR ? `locale/${file}` : join(directory, file)
+    assertNoDuplicateKeys(label, source)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       throw new Error(`locale/${file}: 顶层必须是对象`)
     }
@@ -113,10 +206,15 @@ export function generate({ check = false } = {}) {
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const check = process.argv.includes('--check')
-  if (check && !generate({ check: true })) {
-    console.error('错误: src/client/locales.generated.js 不是最新；运行 node build/locales.mjs')
+  try {
+    const check = process.argv.includes('--check')
+    if (check && !generate({ check: true })) {
+      console.error('错误: src/client/locales.generated.js 不是最新；运行 node build/locales.mjs')
+      process.exit(1)
+    }
+    if (!check) generate()
+  } catch (error) {
+    console.error(`错误: ${error instanceof Error ? error.message : String(error)}`)
     process.exit(1)
   }
-  if (!check) generate()
 }

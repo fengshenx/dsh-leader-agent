@@ -6,9 +6,12 @@
  */
 
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { LOCALE_UI, unknownLocaleCodes } from '../src/client/locales.js'
+import { readLocales } from '../build/locales.mjs'
 import { translator } from './helpers/locale.js'
 
 const en = LOCALE_UI.en
@@ -30,6 +33,55 @@ const SOURCE_UI = Object.fromEntries(HOST_CODES.map((code) => [
 function placeholdersOf(template) {
   return [...template.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort()
 }
+
+test('同一 JSON 对象内重复 key 会被拒绝，并报出文件与两处位置', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-locale-dup-'))
+  try {
+    writeFileSync(join(directory, 'en.json'), `{
+  "meta": {
+    "title": "Test",
+    "description": "Test locale"
+  },
+  "ui": {
+    "a": "x",
+    "a": "y"
+  }
+}
+`)
+    assert.throws(
+      () => readLocales(directory),
+      (error) => {
+        assert.match(error.message, /en\.json: 重复 key "a"/)
+        assert.match(error.message, /首次第 7 行/)
+        assert.match(error.message, /重复第 8 行/)
+        return true
+      },
+    )
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('字符串里的花括号与转义不干扰重复 key 检测', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-locale-ok-'))
+  try {
+    writeFileSync(join(directory, 'en.json'), `{
+  "meta": { "title": "Test", "description": "Test locale" },
+  "ui": {
+    "brace": "value { with } braces",
+    "quote": "escaped \\"quote\\"",
+    "unique": "ok"
+  }
+}
+`)
+    const [locale] = readLocales(directory)
+    assert.equal(locale.code, 'en')
+    assert.equal(locale.ui.brace, 'value { with } braces')
+    assert.equal(locale.ui.quote, 'escaped "quote"')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
 
 test('随包字典覆盖宿主注册的 8 种语言', () => {
   assert.deepEqual(Object.keys(LOCALE_UI).sort(), [...HOST_CODES].sort())
