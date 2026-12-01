@@ -28,6 +28,7 @@
     "board.notProject.unknown": "Cette session n'est liée à aucun projet ; ouvrez la session Leader ou worker d'un projet pour voir son tableau de livraison.",
     "board.rail.leader": "Leader",
     "board.rail.summary": "{running} en cours · {total} tâches",
+    "board.retainErrors.summary": "{count} slot(s) n'ont pas pu être retenus",
     "board.settings.desc": "Choisissez l’apparence du tableau.",
     "board.settings.loadFailed": "Impossible de lire le réglage du tableau : {message}",
     "board.settings.nav": "Leader Agent",

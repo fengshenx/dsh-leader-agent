@@ -28,6 +28,7 @@
     "board.notProject.unknown": "这个会话不属于任何项目；打开项目的 leader 或 worker 会话查看交付看板。",
     "board.rail.leader": "Leader",
     "board.rail.summary": "{running} 执行中 · {total} 个任务",
+    "board.retainErrors.summary": "{count} 个槽位保留失败",
     "board.settings.desc": "选择看板的呈现方式。",
     "board.settings.loadFailed": "读取看板设置失败：{message}",
     "board.settings.nav": "Leader Agent",

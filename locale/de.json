@@ -28,6 +28,7 @@
     "board.notProject.unknown": "Diese Sitzung gehört zu keinem Projekt; öffnen Sie die Leader- oder Worker-Sitzung eines Projekts, um dessen Board zu sehen.",
     "board.rail.leader": "Leader",
     "board.rail.summary": "{running} laufen · {total} Aufgaben",
+    "board.retainErrors.summary": "{count} Slot(s) konnten nicht gehalten werden",
     "board.settings.desc": "Wähle die Darstellung des Boards.",
     "board.settings.loadFailed": "Board-Einstellung konnte nicht gelesen werden: {message}",
     "board.settings.nav": "Leader Agent",
