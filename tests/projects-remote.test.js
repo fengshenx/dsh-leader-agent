@@ -55,6 +55,16 @@ function fakeService() {
       calls.push(['rename', id, name])
       return { id, name, directory: '/tmp/demo', leaderSessionId: 's1' }
     },
+    async setIcon(id, iconKind, iconValue) {
+      calls.push(['setIcon', id, iconKind, iconValue])
+      return {
+        id,
+        name: 'demo',
+        icon: iconKind === 'default' ? undefined : { kind: iconKind, value: iconValue },
+        directory: '/tmp/demo',
+        leaderSessionId: 's1',
+      }
+    },
     async replaceLeader(id) {
       calls.push(['replaceLeader', id])
       return { id, name: 'demo', directory: '/tmp/demo', leaderSessionId: 's4' }
@@ -234,6 +244,10 @@ test('方法把调用转给项目服务', async () => {
   assert.deepEqual(await remote.rename('p1', '新名'), {
     id: 'p1', name: '新名', directory: '/tmp/demo', leaderSessionId: 's1',
   })
+  assert.deepEqual(await remote.setIcon('p1', 'emoji', '🚀'), {
+    id: 'p1', name: 'demo', icon: { kind: 'emoji', value: '🚀' }, directory: '/tmp/demo', leaderSessionId: 's1',
+  })
+  assert.deepEqual(service.calls.at(-1), ['setIcon', 'p1', 'emoji', '🚀'])
   assert.deepEqual(await remote.replaceLeader('p1'), {
     id: 'p1', name: 'demo', directory: '/tmp/demo', leaderSessionId: 's4',
   })

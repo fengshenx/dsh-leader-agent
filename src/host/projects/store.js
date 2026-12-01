@@ -9,8 +9,8 @@
  * 两条领域规则：
  *
  * - **目录不可改**：项目目录是项目身份的一部分，改目录等于换项目。存储层只接受
- *   `name`、`leaderSessionId` 与 `retiredLeaderSessionIds` 三个可变字段，其余字段
- *   原样保留。`retiredLeaderSessionIds` 是被换下的 leader 会话，换下后它们作为
+ *   `name`、`icon`、`leaderSessionId` 与 `retiredLeaderSessionIds` 四个可变字段，
+ *   其余字段原样保留。`retiredLeaderSessionIds` 是被换下的 leader 会话，换下后它们作为
  *   项目里的普通会话保留，项目列表按它把它们和 worker 列在一起。
  * - **leader 会话硬绑定**：项目与它的 leader 会话是显式指针，不是「目录里最新的那个
  *   会话」这类软约定。
@@ -50,6 +50,7 @@ const LEGACY_FIELDS = Object.freeze({
  */
 const MUTABLE_FIELDS = Object.freeze([
   'name',
+  'icon',
   'leaderSessionId',
   'retiredLeaderSessionIds',
 ])
@@ -311,7 +312,7 @@ export function createProjectStore({ home } = {}) {
      * 落盘等于没改。
      *
      * @param {string} id - 项目 id
-     * @param {object | ((current: object) => object)} updates - 待改字段，只接受 name、leaderSessionId 与 retiredLeaderSessionIds；或按当前记录算出待改字段的函数
+     * @param {object | ((current: object) => object)} updates - 待改字段，只接受 name、icon、leaderSessionId 与 retiredLeaderSessionIds；或按当前记录算出待改字段的函数
      * @returns {Promise<object>} 更新后的项目
      */
     async update(id, updates) {

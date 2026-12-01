@@ -1218,6 +1218,34 @@ test('改名与排序落到注册表', async () => {
   assert.deepEqual((await service.list()).map((project) => project.id), [second.id, first.id])
 })
 
+test('改图标落到注册表，非法值在服务层被拒', async () => {
+  const { home, workspace } = await makeWorkspace()
+  const store = createProjectStore({ home })
+  const service = makeService({
+    store,
+    ctx: createContext(),
+    createLeaderSession: createSessionFactory(),
+    sessionExists: async () => true,
+  })
+  const project = await service.create({ directory: workspace, name: 'alpha' })
+
+  assert.deepEqual((await service.setIcon(project.id, 'glyph', 'code-outline')).icon, {
+    kind: 'glyph',
+    value: 'code-outline',
+  })
+  assert.deepEqual((await service.setIcon(project.id, 'emoji', '🚀')).icon, {
+    kind: 'emoji',
+    value: '🚀',
+  })
+  assert.equal((await service.setIcon(project.id, 'default', '')).icon, undefined)
+
+  await assert.rejects(() => service.setIcon(project.id, 'glyph', 'gone-outline'), /未知的内置项目图标/)
+  await assert.rejects(() => service.setIcon(project.id, 'emoji', ''), /项目图标不能为空/)
+  await assert.rejects(() => service.setIcon(project.id, 'emoji', 'AB'), /项目图标必须是一个 emoji/)
+  await assert.rejects(() => service.setIcon(project.id, 'image', 'x'), /项目图标类型无效/)
+  await assert.rejects(() => service.setIcon('missing', 'glyph', 'code-outline'), /项目不存在/)
+})
+
 test('两个项目指向同一目录：删掉一个后目录归属回到另一个', async () => {
   const { home, workspace } = await makeWorkspace()
   const store = createProjectStore({ home })

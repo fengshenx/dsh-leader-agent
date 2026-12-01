@@ -134,6 +134,18 @@ export function createProjectRemote({ service, cards, workers, workerSessions, s
     }
 
     /**
+     * 改项目图标。
+     *
+     * @param {string} id - 项目 id
+     * @param {string} iconKind - `glyph` / `emoji` / `default`
+     * @param {string} iconValue - 字形名或 emoji；`default` 时忽略
+     * @returns {Promise<object>} 更新后的项目
+     */
+    async setIcon(id, iconKind, iconValue) {
+      return this.projects.setIcon(id, iconKind, iconValue)
+    }
+
+    /**
      * 调整项目在列表里的位置：移到 `beforeId` 之前，空串表示末尾。
      * @param {string} id - 项目 id
      * @param {string} beforeId - 落点项目 id；空串表示末尾

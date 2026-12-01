@@ -94,7 +94,7 @@ dsh 的客户端没有「第三方并列区块」这类扩展点，本 bundle �
 | 呈现面 | 做法 |
 |---|---|
 | 左栏项目区块 | 在「面板列表 nav」之后 DOM 注入容器，用 portal 渲染；0.2.2 起宿主把面板列表与工作区包进滚动网格，容器改插工作区顶部。布局取位「自动化任务之下、工作区之上」，找不到锚点时退回原槽 |
-| 项目树 | 自建树，列出该项目派出的 worker 与退役 leader；行形态与活动提示（宿主 `StateDot`）复刻官方工作区行，但行首图标用宿主 `apps-add-outline`（三格 + 一个加号），不用官方目录字形 |
+| 项目树 | 自建树，列出该项目派出的 worker 与退役 leader；行形态与活动提示（宿主 `StateDot`）复刻官方工作区行，行首默认 `apps-add-outline`，不用官方目录字形；可按项目换成内置字形或 emoji |
 | 官方树排除 | 渲染层按 `data-row-key="session:<id>"` 给 leader 与 worker 行加隐藏类；数据层不动，因此官方计数与搜索仍包含它们 |
 | 项目会话标签栏 | 在 `shell.overlay` 挂一个不占布局的锚，effect 把宿主节点插到主面板第一个子节点、portal 渲染真正的栏；首标签是项目名（leader 入口），worker 标签按项目记在浏览器 localStorage；栏右端承接会话「更多」（宿主 `contextMenus`）与右栏开关；栏可见时给主面板与会话体加 flex 收缩标记（参考 dsh-session-tabs，见 `THIRD_PARTY_LICENSE`） |
 | 会话水位折叠 | 照宿主工作区树的分页口径：默认 5 条，每次加 5 条；只升不降，收起回基线。与宿主的一处分叉：只有当前会话抬高水位，运行中与完成未读不抬 |
@@ -110,7 +110,7 @@ dsh 的客户端没有「第三方并列区块」这类扩展点，本 bundle �
 
 | 文件 | 内容 |
 |---|---|
-| `projects.json` | 项目注册表：名字、目录、leader 会话、退役 leader 会话列表；数组顺序即左栏显示顺序（拖拽改，见[笔记](../.agents/notes/implemented/feature/2026-11-02-project-row-drag-order.md)） |
+| `projects.json` | 项目注册表：名字、可选图标、目录、leader 会话、退役 leader 会话列表；数组顺序即左栏显示顺序（拖拽改） |
 | `cards.json` | 任务卡片：编号、状态、说明、链接、槽位、项目归属、revision |
 | `workers.json` | worker 登记表：会话 id → 父会话与名字，续聊跨进程找回归属；最后一轮回报时刻是巡查与 `list_cards` 槽位行的活性事实 |
 | `notifications.json` | 完成通知落盘队列：投递失败留队，父会话重开时补投 |
