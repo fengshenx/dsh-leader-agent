@@ -172,8 +172,24 @@
 
 ## 焦点、滚动条与动效
 
-- 焦点环：宽 `--dsw-focus-ring-width`（`2px`，密集表格与工具栏可保留 1px），颜色读 `var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))`——亮色 `#4176E6`、暗色 `#7AAAFF`。偏移由组件自己定。
+### 焦点环
+
+- 宽 `--dsw-focus-ring-width`（`2px`，密集表格与工具栏可保留 1px），颜色读 `var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))`——亮色 `#4176E6`、暗色 `#7AAAFF`。偏移由组件自己定。
 - 指针模态下 `html[data-input-modality='pointer'] body :focus-visible:not(:read-write)` 把环色置透明：鼠标点按钮不亮环，键盘操作才亮。可编辑控件保留点击反馈。样式只清环的绘制，不清 elevation 与选中边框。
+
+### 输入框的 focus-in
+
+按钮、链接、卡片用 `outline` 画环；**输入框不画外环**，焦点由表面自己表达。宿主有两条现成形态：
+
+| 控件 | 焦点形态 | 宿主样例 |
+|---|---|---|
+| 文本输入框 | 描边换 `state-business-primary`，再叠 `box-shadow: inset 0 0 0 0.5px` 同色：0.5px 描边瞬时读成 1px；`outline: none` | 插件管理的安装框、自定义 registry 框 |
+| 选择类触发（下拉、权限） | `outline: none` + `box-shadow: 0 0 0 2px var(--dsw-focus-ring-color)` | 模型选择、权限预设 |
+
+本仓设置行的数字输入框取中间态：描边换 `--dsw-focus-ring-color`，外加 `0 0 0 2px` 的 18% 同色柔光（`color-mix`）。两件事必须一起做到：**柔光只包输入框**（单位「次」放在框外，不放进带阴影的盒子）；**focus 规则要压过全局兜底的权重**——兜底给所有 `:focus-visible` 套 2px 外环，靠两张样式表的插入先后压制不可靠（顺序取决于挂载与 HMR 时机），并在规则里重申 `outline: none`。
+
+### 滚动条与动效
+
 - 滚动条：轨道透明，拇指 `5px` 宽、`999px` 圆角 + `corner-shape: round`，底色默认 l1 对（`--dsh-scrollbar-thumb` / `-hover`），浮层表面在自己的容器上重绑到 l2 对。WebKit 走 `::-webkit-scrollbar*` 伪元素，Firefox 走 `@supports not selector(::-webkit-scrollbar)` 的标准 `scrollbar-width: thin` + `scrollbar-color`；两条路径互斥，别同时声明（同时声明会让 hover 伪元素彻底失效）。
 - 动效：`--ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1)`，时长 `--ds-transition-duration` 0.2s / `-fast` 0.1s / `-slow` 0.3s。动效要尊重 `prefers-reduced-motion`。
 
