@@ -25,7 +25,7 @@ worker 回合中途被销毁时，leader 只看到 `turn/end` 的「失败：被
 
 - 归档、卸载、回滚与宿主销毁都会留下可归因的日志；在飞的派工会收到一条失败回报，不再只剩「被取消：disposed」。
 - 卸载 handler 返回并 await `disposeAll('unload')`；宿主若按生命周期等待异步卸载，写盘与回报能在退出前完成。宿主不能等待时仍是 best-effort：强杀 / SIGINT 的强制退出可能来不及落盘。dispatcher 在卸载时已关闭，所以中断回报会落盘等待下次启动补投。
-- **残余边界**：`turn/end` 已同步冻结 `summary`、但 `emitNotification` 落盘失败后再 dispose，`hasInflight` 为 false，不会补发中断回报，只留下结算失败日志；此时回合已经结束，下一次 `turn/end` 仍可按原冻结内容重试。
+- **残余边界**：`turn/end` 已同步冻结 `summary`、但 `emitNotification` 落盘失败后再 dispose，`hasInflight` 为 false，不会补发中断回报，只留下结算失败日志；如果会话尚未被销毁，后续 `turn/end` 仍可按原冻结内容重试，已销毁时这条记录只留在内存。
 - 派工绑定回滚发生时还没有在飞记录，只记来源日志，不产生回报；宿主销毁外部会话若发生在没有派工 `inflight` 记录的用户回合里，只能记 `in-flight=false`，无法补发任务中断；宿主未提供原因时也不猜测。
 - 收益：销毁来源可查，回合中的派工中断不再无声；归档仍立即停掉会话。
 
