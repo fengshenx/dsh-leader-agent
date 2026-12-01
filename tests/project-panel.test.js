@@ -39,6 +39,7 @@ const t = translator('zh')
 const sectionPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'src/client/project-section.js')
 const panelPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'src/client/project-panel.js')
 const iconsPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'src/client/icons.js')
+const tabsPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'src/client/session-tabs.js')
 
 /**
  * 切出 SessionRow 的函数体：项目行也写着同名的 `data-selected` 属性，全局匹配
@@ -332,11 +333,15 @@ test('leader 在运行时项目行显示运行态', () => {
   )
 })
 
-test('项目行首改用宿主应用格子字形，不再引用目录字形', () => {
+test('项目行首走项目图标，默认退回宿主应用格子字形', () => {
   const source = readFileSync(sectionPath, 'utf8').replace(/\r\n/g, '\n')
   const icons = readFileSync(iconsPath, 'utf8')
-  // 渲染：项目行首固定走宿主的应用格子图标，展开与否不再换字形（状态交给悬停箭头与子行）。
-  assert.match(source, /productIcon\('apps-add-outline', \{ size: 16 \}\)/)
+  const tabs = readFileSync(tabsPath, 'utf8')
+  // 渲染：行首交给项目图标（默认是应用格子），展开与否不换字形（状态交给悬停箭头与子行）。
+  assert.match(source, /projectIconElement\(project\.icon, \{ size: 16 \}\)/)
+  assert.match(source, /import \{ projectIconElement \} from '\.\/project-icon\.js'/)
+  // 会话标签栏的 leader 标签用同一个图标：只改项目树会让两处显示不一致。
+  assert.match(tabs, /projectIconElement\(view\.project\.icon, \{ size: 14 \}\)/)
   assert.doesNotMatch(source, /productIcon\(expanded \? 'folder-open' : 'folder-close'/)
   // 分区标题不再有前导图标：标签必须是 header 的第一个内容，才能与宿主「工作区」
   // 标题同一起点；收起箭头挪到标签之后、悬停才出现。
@@ -347,6 +352,7 @@ test('项目行首改用宿主应用格子字形，不再引用目录字形', ()
   )
   // 字形表里删掉只被分区标题使用的文件夹字形，行首用的字形在表里。
   assert.match(icons, /'apps-add-outline':/)
+  assert.match(source, /\n\.dsh-leader-agent-project-emoji \{/)
   assert.doesNotMatch(icons, /'folder-open-outline':/)
   assert.doesNotMatch(icons, /'folder-close':/)
   assert.doesNotMatch(icons, /'folder-open':/)
@@ -634,7 +640,7 @@ test('项目菜单只有一条删除入口，没有工作区也出现', () => {
 test('项目菜单不再重复「打开 leader 会话」——点项目行就是打开', () => {
   const items = buildProjectMenuItems({ id: 'p1' }, menuHandlers(), t)
   assert.equal(items.some((item) => item.id === 'open'), false)
-  assert.deepEqual(items.map((item) => item.id), ['rename', 'replace', 'remove'])
+  assert.deepEqual(items.map((item) => item.id), ['icon', 'rename', 'replace', 'remove'])
 })
 
 test('删除说明讲清目录、会话与工作区都保留', () => {
@@ -657,6 +663,19 @@ test('重复删除按幂等成功收尾，不报成失败', () => {
   assert.equal(classifyDeletionResult({ removed: false, notFound: true, reason: '项目不存在。' }), 'alreadyGone')
   assert.equal(classifyDeletionResult({ removed: false, reason: '出错了。' }), 'failed')
   assert.equal(classifyDeletionResult(undefined), 'failed')
+})
+
+test('「更改图标」只把项目交给调用方，不直接写盘', () => {
+  const asked = []
+  const items = buildProjectMenuItems({ id: 'p1' }, {
+    ...menuHandlers(),
+    onChangeIcon: (project) => asked.push(project.id),
+  }, t)
+  const item = items.find((candidate) => candidate.id === 'icon')
+  assert.equal(item.label, '更改图标')
+  assert.equal(item.icon, 'sparkle')
+  item.onSelect()
+  assert.deepEqual(asked, ['p1'])
 })
 
 test('菜单里的删除入口只发请求，不直接执行', () => {
@@ -718,6 +737,7 @@ function menuHandlers() {
   const noop = () => {}
   return {
     onRename: noop,
+    onChangeIcon: noop,
     onReplace: noop,
     onRemove: noop,
   }
@@ -867,4 +887,16 @@ test('项目列表等价判定只看渲染字段与顺序', () => {
   assert.equal(sameProjectList(base, base.slice(0, 1)), false)
   assert.equal(sameProjectList(base, [{ ...base[0], leaderAlive: false }, base[1]]), false)
   assert.equal(sameProjectList(base, [{ ...base[0], name: '丙' }, base[1]]), false)
+  // 图标也是渲染字段：改了必须刷，否则行首停在旧图标上。
+  assert.equal(
+    sameProjectList(base, [{ ...base[0], icon: { kind: 'emoji', value: '🚀' } }, base[1]]),
+    false,
+  )
+  assert.equal(
+    sameProjectList(
+      [{ ...base[0], icon: { kind: 'emoji', value: '🚀' } }, base[1]],
+      [{ ...base[0], icon: { kind: 'emoji', value: '🚀' } }, base[1]],
+    ),
+    true,
+  )
 })

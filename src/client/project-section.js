@@ -6,10 +6,10 @@
  *
  * 排版对齐宿主的工作区浏览：小节标题的第一行文字与宿主「工作区」标题同一起点，
  * 项目行用工作区行的高度、内边距、圆角与 hover 反馈（都取宿主 0.2.2 的几何）；
- * 行首槽位与官方工作区行同款——平时是宿主应用格子图标
- * `apps-add-outline`（替代宿主的目录图标，免得「项目」与「工作区」在侧边栏里同形），悬停整行时换成
- * 展开箭头，展开时箭头旋转朝下。图标是自带的内联路径
- * （宿主 web 端运行时没有 sprite，见 `icons.js`）。
+ * 行首槽位与官方工作区行同款——平时是项目自己的图标，未设置时用宿主应用格子
+ * `apps-add-outline`（替代宿主的目录图标，免得「项目」与「工作区」在侧边栏里同形），
+ * 悬停整行时换成展开箭头，展开时箭头旋转朝下。内置图标是自带的内联路径
+ * （宿主 web 端运行时没有 sprite，见 `icons.js`），emoji 走系统字体。
  *
  * @module dsh-leader-agent/client/project-section
  */
@@ -18,6 +18,7 @@ import { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState } 
 import { createPortal } from 'react-dom'
 import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import { productIcon } from './icons.js'
+import { projectIconElement } from './project-icon.js'
 import { buildProjectMenuItems, isLeaderCurrent, isLeaderRunning, isProjectCurrent, isProjectOpenable, planProjectRename, projectDropPlan, projectSectionLayout, selectProjectSessionRows, showsProjectActivity } from './project-panel-logic.js'
 import { foldSessions, nextWatermark } from './session-watermark.js'
 import { ensureStyleSheet } from './style-sheet.js'
@@ -172,14 +173,23 @@ const STYLE_TEXT = `
   font-size: 14px;
   line-height: 20px;
 }
-/* 行首槽位：默认应用格子图标（项目行就是 leader 会话的入口），悬停整行时换成展开箭头
-   （与官方工作区行同款）。里面的图标与加载圈都是 SVG：不把这层撑成 flex 的话，
-   SVG 按行盒基线排，圈会比行中心高 1.5px（行盒实测）。类名沿用 -folder 后缀：
-   槽位位置与宿主工作区行的目录图标同源，改字形不改槽位。 */
+/* 行首槽位：项目自定义图标（未设置时是应用格子），悬停整行时换成展开箭头
+   （与官方工作区行同款）。内置字形与加载圈都是 SVG，不把这层撑成 flex 的话，
+   SVG 按行盒基线排，圈会比行中心高 1.5px（行盒实测）；emoji 图标走同一槽位，
+   统一按行高居中。类名沿用 -folder 后缀：槽位位置与宿主工作区行的目录图标同源，
+   改字形不改槽位。 */
 .dsh-leader-agent-project-lead-folder {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+/* emoji 图标：字体基线随系统字体不同，line-height 收成 1 再交给 flex 居中，
+   不参与行盒基线的计算。尺寸由组件内联 style 给出。 */
+.dsh-leader-agent-project-emoji {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 .dsh-leader-agent-project-lead {
   flex: none;
@@ -493,7 +503,7 @@ export function ProjectSection(props) {
     projects, busy, remoteStatus,
     onAdd,
     naming, onConfirmNaming, onCancelNaming, onNamingChange,
-    onOpen, onRename, onReplace, onRemove,
+    onOpen, onRename, onChangeIcon, onReplace, onRemove,
     sessionsByProject, sessionRows, expandedProjects,
     onToggleExpand, onOpenSession, onArchiveSession,
     archivedSessionIds,
@@ -615,6 +625,7 @@ export function ProjectSection(props) {
             busy,
             onOpen,
             onRename,
+            onChangeIcon,
             onReplace,
             onRemove,
             sessions: sessionsByProject.get(project.id) ?? [],
@@ -688,7 +699,7 @@ function dropHalfOf(event) {
 }
 
 /**
- * 一个项目行：行首应用格子图标、项目名，悬停整行时行首换成展开箭头、右端露出操作按钮。
+ * 一个项目行：行首项目图标、项目名，悬停整行时行首换成展开箭头、右端露出操作按钮。
  *
  * 点行打开该项目的 leader 会话；点行首槽位折叠/展开该项目下的会话列表。leader 不在
  * 子会话列表里——它的入口就是这一行，重复列出会让入口含糊。
@@ -699,7 +710,7 @@ function dropHalfOf(event) {
  */
 function ProjectRow(props) {
   const {
-    project, busy, onOpen, onRename, onReplace, onRemove,
+    project, busy, onOpen, onRename, onChangeIcon, onReplace, onRemove,
     sessions, sessionRows, expanded, onToggleExpand, onOpenSession, onArchiveSession,
     archivedSessionIds, currentSessionId,
     reorderable, dragActive, dragging, dropHalf, onDragBegin, onDragHover, onDropOn, onDragFinish,
@@ -770,6 +781,7 @@ function ProjectRow(props) {
 
   const menuItems = buildProjectMenuItems(project, {
     onRename: () => setRenaming(true),
+    onChangeIcon,
     onReplace,
     onRemove,
   }, t)
@@ -834,7 +846,7 @@ function ProjectRow(props) {
           { className: 'dsh-leader-agent-project-lead-folder' },
           leadActivity
             ? createElement(StateDot, { state: 'ongoing' })
-            : productIcon('apps-add-outline', { size: 16 }),
+            : projectIconElement(project.icon, { size: 16 }),
         ),
         createElement(
           'span',

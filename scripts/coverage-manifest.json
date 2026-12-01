@@ -17,6 +17,8 @@
     "src/client/leader-view.js": "leader 运行态视图组件，归 e2e",
     "src/client/markdown.js": "MarkdownText 适配层，复用宿主基线模块，单测里拿不到那个模块表",
     "src/client/modal-shell.js": "弹层外壳（焦点陷阱与 Escape 处理），归 e2e",
+    "src/client/project-icon.js": "项目图标渲染（React.createElement），单测不跑 React；图标校验由 tests/project-icons.test.js 覆盖，渲染归 e2e",
+    "src/client/project-icon-picker.js": "项目图标选择浮层（React.createElement），依赖宿主 Modal 外壳与真实交互，归 e2e",
     "src/client/project-panel.js": "项目面板组件，归 e2e",
     "src/client/project-section.js": "项目树分区组件，归 e2e",
     "src/client/session-tabs.js": "会话标签栏组件（DOM 注入 + React portal），依赖宿主主槽与真实会话切换，归 e2e",

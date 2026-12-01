@@ -29,7 +29,7 @@ test('项目记录落盘后可读回，字段齐全', async () => {
   assert.equal(typeof stored.updatedAt, 'number')
 })
 
-test('只接受 name 与 leaderSessionId 两个可变字段', async () => {
+test('只接受 name、icon 与 leaderSessionId 等登记过的可变字段', async () => {
   const home = await makeHome()
   const store = createProjectStore({ home })
   const draft = store.draft({ name: 'alpha', directory: '/work/alpha', leaderSessionId: 'session-1' })
@@ -37,15 +37,31 @@ test('只接受 name 与 leaderSessionId 两个可变字段', async () => {
 
   const updated = await store.update(draft.id, {
     name: 'beta',
+    icon: { kind: 'glyph', value: 'code-outline' },
     leaderSessionId: 'session-2',
     directory: '/work/other',
     id: 'forged',
   })
 
   assert.equal(updated.name, 'beta')
+  assert.deepEqual(updated.icon, { kind: 'glyph', value: 'code-outline' })
   assert.equal(updated.leaderSessionId, 'session-2')
   assert.equal(updated.directory, '/work/alpha')
   assert.equal(updated.id, draft.id)
+})
+
+test('图标可写、可清，清掉后不再出现在落盘记录里', async () => {
+  const home = await makeHome()
+  const store = createProjectStore({ home })
+  const draft = store.draft({ name: 'alpha', directory: '/work/alpha' })
+  await store.insert(draft)
+
+  await store.update(draft.id, { icon: { kind: 'emoji', value: '🚀' } })
+  assert.deepEqual((await createProjectStore({ home }).get(draft.id)).icon, { kind: 'emoji', value: '🚀' })
+
+  await store.update(draft.id, { icon: undefined })
+  const raw = JSON.parse(await readFile(store.file, 'utf8'))
+  assert.equal(Object.hasOwn(raw.projects[0], 'icon'), false)
 })
 
 test('退役 leader 列表可写，落盘后可读回', async () => {

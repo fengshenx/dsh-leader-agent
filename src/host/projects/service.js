@@ -21,6 +21,25 @@ import { isAbsolute, resolve } from 'node:path'
 import { agentPresetOptions } from '../agent-preset.js'
 import { createCanonicalizer, groupSessionsByProject, orderSessionsByLastUsed } from './session-index.js'
 import { MAX_PROJECT_NAME_LENGTH } from '../../shared/projects.js'
+import { normalizeProjectIcon } from '../../shared/project-icons.js'
+
+/** 图标校验失败原因 → 宿主侧中文错误；界面文案由浏览器侧按 key 翻译。 */
+const ICON_ERROR_MESSAGES = Object.freeze({
+  kind: '项目图标类型无效',
+  glyph: '未知的内置项目图标',
+  empty: '项目图标不能为空',
+  length: '项目图标过长',
+  emoji: '项目图标必须是一个 emoji',
+})
+
+/**
+ * 把共享校验的结果翻成可读错误。
+ * @param {string} reason - `normalizeProjectIcon` 给出的原因
+ * @returns {string} 中文错误
+ */
+function iconErrorMessage(reason) {
+  return ICON_ERROR_MESSAGES[reason] ?? '项目图标无效'
+}
 
 /** 目录归一器在进程内共享：会话头里的 cwd 高度重复，重复 realpath 纯属浪费。 */
 const canonicalize = createCanonicalizer(realpath)
@@ -691,6 +710,24 @@ export function createProjectService({
      */
     async rename(id, name) {
       return store.update(id, { name: assertUsableName(name) })
+    },
+
+    /**
+     * 改项目图标。
+     *
+     * `iconKind` 为 `default` 时清掉自定义图标；`glyph` / `emoji` 分别对应内置
+     * 字形与单个 emoji。校验和浏览器侧共用 `normalizeProjectIcon`——界面先拦一次
+     * 只是即时反馈，写入边界仍在这里。
+     *
+     * @param {string} id - 项目 id
+     * @param {string} iconKind - `glyph` / `emoji` / `default`
+     * @param {string} iconValue - 字形名或 emoji；`default` 时忽略
+     * @returns {Promise<object>} 更新后的项目
+     */
+    async setIcon(id, iconKind, iconValue) {
+      const parsed = normalizeProjectIcon(iconKind, iconValue)
+      if (!parsed.ok) throw new Error(iconErrorMessage(parsed.reason))
+      return store.update(id, { icon: parsed.icon })
     },
 
     /**

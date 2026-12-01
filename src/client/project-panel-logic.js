@@ -8,6 +8,7 @@
  */
 
 import { MAX_PROJECT_NAME_LENGTH } from '../shared/projects.js'
+import { sameProjectIcon } from '../shared/project-icons.js'
 import { isRetiredLeaderSession } from './project-board-data.js'
 import { isUnknownSessionError } from './slot-retain.js'
 
@@ -155,6 +156,7 @@ export function sameProjectList(previous, next) {
     if (before === after) continue
     if (before?.id !== after?.id) return false
     if (before?.name !== after?.name) return false
+    if (!sameProjectIcon(before?.icon, after?.icon)) return false
     if (before?.directory !== after?.directory) return false
     if (before?.directoryUsable !== after?.directoryUsable) return false
     if (before?.leaderSessionId !== after?.leaderSessionId) return false
@@ -414,12 +416,13 @@ export async function openLeaderSession({
  * 目录、会话与工作区。
  *
  * @param {object} project - 项目
- * @param {{onRename: Function, onReplace: Function, onRemove: Function}} handlers - 各项的处理函数
+ * @param {{onRename: Function, onChangeIcon: Function, onReplace: Function, onRemove: Function}} handlers - 各项的处理函数
  * @param {(key: string, params?: Record<string, unknown>) => string} t - 当前语言的翻译函数
  * @returns {object[]} 菜单条目
  */
 export function buildProjectMenuItems(project, handlers, t) {
   const items = []
+  items.push({ id: 'icon', label: t('project.icon.change'), icon: 'sparkle', onSelect: () => handlers.onChangeIcon(project) })
   items.push({ id: 'rename', label: t('project.rename'), icon: 'edit-outline', onSelect: () => handlers.onRename(project) })
   items.push({ id: 'replace', label: t('project.replaceLeader'), icon: 'refresh-outline', onSelect: () => handlers.onReplace(project) })
   items.push({ id: 'remove', label: t('common.delete'), icon: 'trash-outline', danger: true, onSelect: () => handlers.onRemove(project) })

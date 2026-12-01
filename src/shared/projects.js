@@ -35,6 +35,7 @@ export const PROJECT_REMOTE_METHODS = Object.freeze({
   create: Object.freeze({ directory: 'string', name: 'string' }),
   deleteProject: Object.freeze({ id: 'string' }),
   rename: Object.freeze({ id: 'string', name: 'string' }),
+  setIcon: Object.freeze({ id: 'string', iconKind: 'string', iconValue: 'string' }),
   reorder: Object.freeze({ id: 'string', beforeId: 'string' }),
   replaceLeader: Object.freeze({ id: 'string' }),
   sessionsByProject: Object.freeze({}),

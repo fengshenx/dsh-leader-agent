@@ -24,6 +24,7 @@
 import { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { productIcon } from './icons.js'
+import { projectIconElement } from './project-icon.js'
 import { findColumn, findMainSlot, mainBodyOf } from './main-panel.js'
 import { currentSessionIdOf } from './project-panel-logic.js'
 import { onProjectsChanged } from './project-changes.js'
@@ -198,6 +199,12 @@ body:has([data-sidebar-right-session]:not([hidden]) [data-sidebar-right-open]) .
   flex: none;
   display: flex;
   color: var(--dsw-alias-label-tertiary);
+}
+.dsh-leader-agent-tab-icon .dsh-leader-agent-project-emoji {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
 }
 .dsh-leader-agent-tab-dot {
   flex: none;
@@ -659,7 +666,7 @@ function SessionTabBar({ t, callRemote, getSessions, getUiWorkspace, getLayout, 
           ? createElement(
               'span',
               { className: 'dsh-leader-agent-tab-icon' },
-              productIcon('apps-add-outline', { size: 14 }),
+              projectIconElement(view.project.icon, { size: 14 }),
             )
           : createElement(
               'span',

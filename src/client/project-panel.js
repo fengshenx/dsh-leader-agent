@@ -52,6 +52,7 @@ import {
   validateProjectName,
 } from './project-panel-logic.js'
 import { isProjectRemoteReady, onProjectRemoteReady, projectRemoteErrorText } from './project-remote.js'
+import { normalizeProjectIcon } from '../shared/project-icons.js'
 import { notifyProjectsChanged } from './project-changes.js'
 import { createSessionCompletionTracker } from './session-completion.js'
 import { showToast } from './toast.js'
@@ -62,6 +63,7 @@ import {
   shouldHideUngroupedHeader,
 } from './workspace-exclusion.js'
 import { ConfirmDialog } from './confirm-dialog.js'
+import { ProjectIconPicker } from './project-icon-picker.js'
 import { DirectoryBrowseDialog } from './directory-browse.js'
 import { resolveDirectoryPick } from './directory-browse-logic.js'
 
@@ -104,6 +106,8 @@ export function ProjectPanel(props) {
   const [listExpanded, setListExpanded] = useState(true)
   /** 待确认删除的项目；null 表示没有待确认的删除。 */
   const [pendingDelete, setPendingDelete] = useState(null)
+  /** 正在改图标的项目；null 表示选择浮层没开。 */
+  const [iconProject, setIconProject] = useState(null)
   /**
    * 应用内目录浏览的预取结果；null 表示弹层没开。
    *
@@ -629,6 +633,29 @@ export function ProjectPanel(props) {
     }
   }, [busy, callRemote, getUiWorkspace, refresh, t])
 
+  /**
+   * 保存项目图标。
+   *
+   * 先写本地再用 `refresh` 把派生字段拉回来：图标是纯展示字段，远程成功后立刻
+   * 换行首图标，不让用户等下一次轮询；刷新失败时界面也不会停在旧图标上。
+   *
+   * @param {'glyph' | 'emoji' | 'default'} kind - 图标类型
+   * @param {string} value - 字形名或 emoji；`default` 时忽略
+   * @returns {Promise<void>} 完成；失败时抛出给浮层显示
+   */
+  const saveProjectIcon = useCallback(async (kind, value) => {
+    const project = iconProject
+    if (project === null) return
+    const parsed = normalizeProjectIcon(kind, value)
+    // 浮层提交前已校验；绕过浮层的调用方直接报错，不做静默兜底。
+    if (!parsed.ok) throw new Error(`invalid project icon: ${parsed.reason}`)
+    await callRemote('setIcon', [project.id, kind, value])
+    setProjects((current) => current.map((item) => (
+      item.id === project.id ? { ...item, icon: parsed.icon } : item
+    )))
+    await refresh()
+  }, [callRemote, iconProject, refresh])
+
   const requestDelete = useCallback((project) => {
     setDeleteError('')
     setPendingDelete(project)
@@ -731,6 +758,7 @@ export function ProjectPanel(props) {
     onNamingChange,
     onOpen: openProject,
     onRename: (project, name) => { void renameProject(project, name) },
+    onChangeIcon: (project) => setIconProject(project),
     onReplace: (project) => { void replaceLeader(project) },
     onRemove: requestDelete,
     onReorder: (projectId, beforeId) => { void reorderProject(projectId, beforeId) },
@@ -800,6 +828,16 @@ export function ProjectPanel(props) {
       onClose: () => setBrowse(null),
     })
 
+  // 图标选择浮层只挂当前项目；关闭即卸载，下一次打开从项目最新图标重新开始。
+  const iconDialog = iconProject === null
+    ? null
+    : createElement(ProjectIconPicker, {
+      project: iconProject,
+      onSave: saveProjectIcon,
+      onClose: () => setIconProject(null),
+      t,
+    })
+
   if (!wide) {
     // 窄导轨放不下列表：图标入口 + 浮层。图标取工作区同款，工作区在导轨里也是
     // 一列图标。
@@ -854,6 +892,7 @@ export function ProjectPanel(props) {
       dialog,
       archiveDialog,
       browseDialog,
+      iconDialog,
     )
   }
 
@@ -864,6 +903,7 @@ export function ProjectPanel(props) {
     dialog,
     archiveDialog,
     browseDialog,
+    iconDialog,
   )
 }
 
