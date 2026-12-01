@@ -34,6 +34,7 @@ const LANGUAGE_ID = /^[a-z]{2,8}(?:-[a-z0-9]{1,8})*$/
  */
 export function assertNoDuplicateKeys(label, source) {
   const stack = []
+  const objects = []
   let index = 0
   let line = 1
   let column = 1
@@ -71,7 +72,9 @@ export function assertNoDuplicateKeys(label, source) {
   while (index < source.length) {
     const char = source[index]
     if (char === '{') {
-      stack.push({ type: 'object', keys: new Map(), expectKey: true })
+      const frame = { type: 'object', keys: new Map(), expectKey: true }
+      stack.push(frame)
+      objects.push(frame)
       advance()
       continue
     }
@@ -89,14 +92,9 @@ export function assertNoDuplicateKeys(label, source) {
       const token = readString()
       const top = stack[stack.length - 1]
       if (top?.type === 'object' && top.expectKey) {
-        const first = top.keys.get(token.value)
-        if (first !== undefined) {
-          throw new Error(
-            `${label}: 重复 key ${JSON.stringify(token.value)}`
-            + `（首次第 ${first.line} 行第 ${first.column} 列，重复第 ${token.line} 行第 ${token.column} 列）`,
-          )
-        }
-        top.keys.set(token.value, token)
+        const positions = top.keys.get(token.value)
+        if (positions === undefined) top.keys.set(token.value, [token])
+        else positions.push(token)
         top.expectKey = false
       }
       continue
@@ -108,6 +106,18 @@ export function assertNoDuplicateKeys(label, source) {
       continue
     }
     advance()
+  }
+  const duplicates = []
+  for (const frame of objects) {
+    for (const [key, positions] of frame.keys) {
+      if (positions.length > 1) duplicates.push({ key, positions })
+    }
+  }
+  if (duplicates.length > 0) {
+    const detail = duplicates.map(({ key, positions }) => (
+      `${JSON.stringify(key)}（${positions.map((position) => `第 ${position.line} 行第 ${position.column} 列`).join('、')}）`
+    )).join('；')
+    throw new Error(`${label}: 重复 key ${detail}`)
   }
 }
 
