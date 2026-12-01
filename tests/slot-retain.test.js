@@ -251,3 +251,36 @@ test('dispose 释放全部保留的会话，且不再回调状态更新', async 
   assert.equal(retention.entries.size, 0)
   assert.deepEqual(record.dropped, [])
 })
+
+test('保留失败把原因与会话 id 交给看板 onError', () => {
+  const reports = []
+  const retention = new SlotRetention({
+    retain: () => { throw new Error('subagent/unauthorized') },
+    onState: () => {},
+    onDrop: () => {},
+    onError: (message, sessionId) => { reports.push({ message, sessionId }) },
+    retryAttempts: 0,
+  })
+  assert.doesNotThrow(() => retention.sync(new Set(['root-1'])))
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].sessionId, 'root-1')
+  assert.match(reports[0].message, /看板无法保留会话 root-1/)
+  assert.match(reports[0].message, /subagent\/unauthorized/)
+})
+
+test('未知会话重试用尽：onError 带上会话与宿主原因', async () => {
+  const reports = []
+  const retention = new SlotRetention({
+    retain: () => { throw new Error('sessions.retain: unknown session root-1') },
+    onState: () => {},
+    onDrop: () => {},
+    onError: (message, sessionId) => { reports.push({ message, sessionId }) },
+    retryAttempts: 1,
+    retryDelayMs: 1,
+  })
+  retention.sync(new Set(['root-1']))
+  await waitTimers()
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].sessionId, 'root-1')
+  assert.match(reports[0].message, /sessions\.retain: unknown session root-1/)
+})

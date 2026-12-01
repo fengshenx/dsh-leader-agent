@@ -15,6 +15,8 @@
  * @module dsh-leader-agent/client/slot-retain
  */
 
+import { slotBindingsOf } from './board-projection.js'
+
 /** 宿主对「客户端目录里还没有这个会话」的固定错误前缀。 */
 const UNKNOWN_SESSION_PREFIX = 'sessions.retain: unknown session '
 
@@ -35,6 +37,25 @@ export function isUnknownSessionError(error) {
   return error instanceof Error && error.message.startsWith(UNKNOWN_SESSION_PREFIX)
 }
 
+/**
+ * 看板需要的槽位会话 id。
+ *
+ * 只按裸 id 去重，不看 `createdBy`：卡片是谁建的，不影响它绑定的根会话能否保留。
+ * 排序后返回，供看板做稳定依赖键与单测造态。
+ *
+ * @param {object[]} cards - 卡片列表
+ * @returns {string[]} 槽位会话 id（去重、排序）
+ */
+export function neededSlotSessionIds(cards) {
+  const ids = new Set()
+  for (const card of cards ?? []) {
+    for (const { sessionId } of slotBindingsOf(card)) {
+      if (sessionId !== '') ids.add(sessionId)
+    }
+  }
+  return [...ids].sort()
+}
+
 export class SlotRetention {
   /**
    * @param {object} options - 选项
@@ -43,7 +64,7 @@ export class SlotRetention {
    * @param {(sessionId: string, state: object) => void} options.onState - 读到会话
    *   快照时的回调
    * @param {(sessionId: string) => void} options.onDrop - 会话不再被保留时的回调
-   * @param {(message: string) => void} [options.onError] - 保留失败时的报告出口
+   * @param {(message: string, sessionId: string) => void} [options.onError] - 保留失败时的报告出口
    * @param {number} [options.retryDelayMs] - 未知会话的重试间隔
    * @param {number} [options.retryAttempts] - 未知会话的重试次数（不含首次）
    */
@@ -191,7 +212,7 @@ export class SlotRetention {
   report(sessionId, message) {
     if (this.reported.has(sessionId)) return
     this.reported.add(sessionId)
-    this.onError(message)
+    this.onError(message, sessionId)
   }
 
   /**
