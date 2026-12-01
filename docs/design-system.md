@@ -242,6 +242,6 @@ H 指含边框的外部高度（CSS px）。
 换宿主版本后按这个顺序核对，别凭印象：
 
 1. 确认版本：`DSH_INSTALL_DIR` 下的 CLI 包 `package.json` 的 `version`，以及 `@deepseek-ai/dsh-client-ui-theme/package.json`。
-2. 读令牌表：用 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" -e 'console.log(require("node:fs").readFileSync(process.argv[1],"utf8"))' <path>`；原生 `ls` / `grep` / `cat` 对 `app.asar` 无效，别拿解包的副本当依据。
+2. 读令牌表：用 `ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" -e 'console.log(require("node:fs").readFileSync(process.argv[1],"utf8"))' "$DSH_INSTALL_DIR/../dsh-client-ui-theme/src/styles/design-platform.css"`；原生 `ls` / `grep` / `cat` 对 `app.asar` 无效，别拿解包的副本当依据。
 3. 把本文表格与 `src/client/*-styles.js` 里实际引用的令牌名对一遍：删掉或改名的令牌不会报错，只会静默回落到 `inherit` / 初始值。
 4. 视觉结论用真机看：`npm run dev` 起实例，明暗两套主题各看一遍，再跑 `npm run e2e` 确认断言没被样式改动带偏（e2e 不测样式，只测行为）。
