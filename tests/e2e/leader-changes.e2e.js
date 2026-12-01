@@ -31,6 +31,8 @@ const MARKERS = {
   ordinary: 'MOCK-HIDE-ORDINARY',
 }
 
+const SETTINGS_DIALOG = '[data-shortcut-modal="settings"]'
+
 const LEADER_REPLY = 'leader 场景：改动已经写进文件。'
 const ORDINARY_REPLY = '普通会话场景：改动已经写进文件。'
 
@@ -53,6 +55,36 @@ function firstSession(home) {
 async function dismissWelcome(page) {
   const button = page.getByRole('dialog').getByRole('button', { name: '继续' })
   try { await button.click({ timeout: 4000 }) } catch { /* 没弹窗就继续 */ }
+}
+
+/**
+ * 宿主的改动文件卡片受 `ui-settings.enabled`（开发者工具）控制：偏好为 false 或
+ * 首个 settings.describe 响应尚未被接受时，卡片根本不会进 DOM。场景必须显式
+ * 打开这个开关，不能把「设置默认开启」当成前置条件。
+ */
+async function ensureDeveloperToolsEnabled(page) {
+  await page.getByRole('button', { name: '账号菜单', exact: true }).first().click()
+  const entry = page.getByRole('menuitem', { name: '设置', exact: true }).first()
+  await waitForLocator(entry, { description: '账号菜单里的设置入口', timeoutMs: 10_000 })
+  await entry.click()
+  const dialog = page.locator(SETTINGS_DIALOG)
+  await waitForLocator(dialog, { description: '设置面板打开', timeoutMs: 15_000 })
+  const toggle = dialog.getByRole('switch', { name: '显示代码工作视图' })
+  await waitForLocator(toggle, { description: '开发者工具开关', timeoutMs: 15_000 })
+  if ((await toggle.getAttribute('aria-checked')) !== 'true') {
+    await toggle.click()
+    await waitFor({
+      description: '开发者工具开关已打开',
+      check: async () => (await toggle.getAttribute('aria-checked')) === 'true',
+      timeoutMs: 10_000,
+    })
+  }
+  await page.keyboard.press('Escape')
+  await waitFor({
+    description: '设置面板关闭',
+    check: async () => !(await dialog.isVisible()),
+    timeoutMs: 10_000,
+  })
 }
 
 /** 读页面上当前被选中的宿主会话 id。 */
@@ -178,6 +210,7 @@ test('leader 会话隐藏宿主的改动文件卡片，普通会话保留', {
     timeoutMs: 20_000,
   })
   await dismissWelcome(page)
+  await ensureDeveloperToolsEnabled(page)
 
   const projectRow = page.locator('.dsh-leader-agent-project-row').first()
   await waitForLocator(projectRow, { description: '项目行', timeoutMs: 20_000 })
