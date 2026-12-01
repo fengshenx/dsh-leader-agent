@@ -29,5 +29,5 @@ Status: implemented
 
 - `tests/slot-retain.test.js` 20/20；`until` 条件改成立即返回后，重试三条正向用例变红（`['s1']` vs 三连）。
 - `node --test tests/e2e-mock-stop.test.js` 2/2。
-- `npm run check` 高负载（10 核，load 41.68→186.40，另加 24 个 CPU burner）连续 3 次 exit 0（1577 pass / 17 skip）；低负载同样 exit 0。
+- `npm run check` 高负载（10 核，load 125.31→186.10，另加 24 个 CPU burner）连续 3 次 exit 0（1577 pass / 17 skip）。
 - `grep -n "setTimeout(resolve" tests/` 的保留项按用途分组：反证窗口、重试/轮询节拍、假件延迟、0ms 让出事件循环、e2e 防抖；详见 PR 说明。
