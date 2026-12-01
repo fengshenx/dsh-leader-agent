@@ -28,6 +28,7 @@
     "board.notProject.unknown": "このセッションはプロジェクトに属していません。プロジェクトの Leader またはワーカーのセッションでボードを確認してください。",
     "board.rail.leader": "Leader",
     "board.rail.summary": "{running} 実行中 · {total} タスク",
+    "board.retainErrors.summary": "{count} 件のスロットを保持できませんでした",
     "board.settings.desc": "ボードの表示方法を選択します。",
     "board.settings.loadFailed": "ボード設定の読み込みに失敗しました：{message}",
     "board.settings.nav": "Leader Agent",

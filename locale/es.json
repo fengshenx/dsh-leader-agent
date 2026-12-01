@@ -28,6 +28,7 @@
     "board.notProject.unknown": "Esta sesión no pertenece a ningún proyecto; abra la sesión del Leader o de un worker del proyecto para ver su tablero de entregas.",
     "board.rail.leader": "Leader",
     "board.rail.summary": "{running} en curso · {total} tareas",
+    "board.retainErrors.summary": "{count} slot(s) no se pudieron retener",
     "board.settings.desc": "Elige cómo se ve el tablero.",
     "board.settings.loadFailed": "No se pudo leer la configuración del tablero: {message}",
     "board.settings.nav": "Leader Agent",

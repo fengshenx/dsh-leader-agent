@@ -28,6 +28,7 @@
     "board.notProject.unknown": "Esta sessão não pertence a nenhum projeto; abra a sessão do Leader ou de um worker do projeto para ver o quadro de entregas.",
     "board.rail.leader": "Leader",
     "board.rail.summary": "{running} em execução · {total} tarefas",
+    "board.retainErrors.summary": "{count} slot(s) não puderam ser retidos",
     "board.settings.desc": "Escolha como o quadro aparece.",
     "board.settings.loadFailed": "Falha ao ler a configuração do quadro: {message}",
     "board.settings.nav": "Leader Agent",

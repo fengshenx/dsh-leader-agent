@@ -949,7 +949,16 @@ function BoardPanel({
               role: 'status',
               'data-retain-error': '',
             },
-            retainErrors.map((item) => createElement('div', { key: item.sessionId }, item.message)),
+            createElement(
+              'details',
+              null,
+              createElement(
+                'summary',
+                null,
+                t('board.retainErrors.summary', { count: retainErrors.length }),
+              ),
+              retainErrors.map((item) => createElement('div', { key: item.sessionId }, item.message)),
+            ),
           )
         : null,
       createElement(

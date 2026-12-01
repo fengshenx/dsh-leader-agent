@@ -65,16 +65,21 @@ export function formatPageError(error) {
  * 已知的预期取消按文案放行（见 {@link EXPECTED_SESSION_RELEASE}），其余一律失败——
  * 放大到「所有 console.error 都放行」会漏掉插件自己的错误。
  *
+ * 场景可以传 `expectedConsoleErrors` 放行自己制造的已知错误；只放行这些精确
+ * 模式，其它 console.error 仍判失败。页面异常（pageerror）永远不放行。
+ *
  * @param {import('playwright').Page} page - 页面
  * @param {string[]} [problems] - 归集的数组，默认新建
+ * @param {{ expectedConsoleErrors?: RegExp[] }} [options] - 场景自己制造的已知 console.error
  * @returns {string[]} 随页面生命周期增长的异常列表，场景末尾断言为空
  */
-export function watchProblems(page, problems = []) {
+export function watchProblems(page, problems = [], { expectedConsoleErrors = [] } = {}) {
   page.on('pageerror', (error) => problems.push(formatPageError(error)))
   page.on('console', (message) => {
     if (message.type() !== 'error') return
     const text = message.text()
     if (EXPECTED_SESSION_RELEASE.test(text)) return
+    if (expectedConsoleErrors.some((pattern) => pattern.test(text))) return
     problems.push(`console.error: ${text}`)
   })
   return problems

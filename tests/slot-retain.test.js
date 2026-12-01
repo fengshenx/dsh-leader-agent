@@ -341,6 +341,17 @@ test('失败槽位撤掉后错误从可见集合消失', () => {
   assert.equal(filterRetainErrors(errors, 'root-1').length, 1)
 })
 
+test('多条失败各自保留，撤掉一条只清自己', () => {
+  const errors = [
+    { sessionId: 'root-1', message: 'first' },
+    { sessionId: 'root-2', message: 'second' },
+  ]
+  assert.deepEqual(filterRetainErrors(errors, 'root-1\nroot-2'), errors)
+  assert.deepEqual(filterRetainErrors(errors, 'root-2'), [errors[1]])
+  assert.deepEqual(filterRetainErrors(errors, 'root-1'), [errors[0]])
+  assert.deepEqual(filterRetainErrors(errors, ''), [])
+})
+
 test('同一会话恢复后再失败，第二次仍能报告', () => {
   let attempt = 0
   const reports = []

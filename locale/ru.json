@@ -28,6 +28,7 @@
     "board.notProject.unknown": "Этот сеанс не относится к проекту. Откройте сеанс Leader или воркера проекта, чтобы увидеть его доску.",
     "board.rail.leader": "Leader",
     "board.rail.summary": "{running} в работе · {total} задач",
+    "board.retainErrors.summary": "Не удалось удержать слотов: {count}",
     "board.settings.desc": "Выберите, как выглядит доска.",
     "board.settings.loadFailed": "Не удалось прочитать настройку доски: {message}",
     "board.settings.nav": "Leader Agent",

@@ -28,6 +28,7 @@
     "board.notProject.unknown": "This session is not connected to a project; open a project's Leader or worker session to see its delivery board.",
     "board.rail.leader": "Leader",
     "board.rail.summary": "{running} running · {total} tasks",
+    "board.retainErrors.summary": "{count} slot(s) failed to retain",
     "board.settings.desc": "Choose how the board looks.",
     "board.settings.loadFailed": "Failed to read the board setting: {message}",
     "board.settings.nav": "Leader Agent",

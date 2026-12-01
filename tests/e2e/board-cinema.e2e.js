@@ -34,6 +34,16 @@ const SETUP_WORKER = 'MOCK-CINEMA-WORKER'
 const SETUP_LEADER_REPLY = '看板场景：leader 就绪。'
 const SETUP_WORKER_REPLY = '看板场景：worker 就绪。'
 
+// 故意绑到宿主不认识的会话：保留器重试三次后把失败交给看板，正好验证状态条。
+// 放在已完成卡上，不改变进行中卡的 rail 槽位/路径计数。
+const UNKNOWN_RETAIN_DEV = 'session-e2e-retain-unknown-dev'
+const UNKNOWN_RETAIN_REVIEW = 'session-e2e-retain-unknown-review'
+const UNKNOWN_RETAIN = `(?:${UNKNOWN_RETAIN_DEV}|${UNKNOWN_RETAIN_REVIEW})`
+// 只放行这一条已知的保留失败 console.error；其它错误仍由 watchProblems 判红。
+const EXPECTED_RETAIN_ERROR = new RegExp(
+  `^dsh-leader-agent: 看板无法保留会话 ${UNKNOWN_RETAIN}，槽位状态未知：sessions\\.retain: unknown session ${UNKNOWN_RETAIN}(?:\\n|$)`,
+)
+
 /** 从数据根里取宿主启动时建的第一个会话。 */
 function firstSession(home) {
   for (const text of readSessionLogs(home)) {
@@ -128,7 +138,9 @@ function seedCards(home, session) {
         title: '已完成的卡',
         status: 'done',
         projectId: PROJECT_ID,
-        slots: {},
+        // 两个宿主不认识的槽位：看板保留失败后应显示计数摘要 + 原因；
+        // 完成卡不参与 rail，所以不影响进行中卡的数量断言。
+        slots: { dev: { sessionId: UNKNOWN_RETAIN_DEV }, review: { sessionId: UNKNOWN_RETAIN_REVIEW } },
         doneAt: now - 3000,
         createdAt: now - 4000,
         updatedAt: now - 3000,
@@ -310,7 +322,7 @@ test('工作模式默认：设置页切到炫酷后 rail 由卡片驱动，reloa
   // 不钉模式：验证默认就是工作列表。
   const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 1440, height: 900 } })
   const page = await context.newPage()
-  watchProblems(page, problems)
+  watchProblems(page, problems, { expectedConsoleErrors: [EXPECTED_RETAIN_ERROR] })
   await page.goto(second.url, { waitUntil: 'domcontentloaded' })
 
   await openBoard(page, session)
@@ -576,6 +588,44 @@ test('工作模式默认：设置页切到炫酷后 rail 由卡片驱动，reloa
   })
   await assertCinemaBoard(page, second.home)
   console.log(`[e2e] path B ${JSON.stringify({ beforeB, routeB, ...(await boardFacts(page)) })}`)
+
+  // 保留失败状态条：走真实的 retain 失败数据流，不给产品加测试钩子。未知槽位
+  // 在 done 卡上，重试耗尽后由 SlotRetention 的 onError 进入看板状态。
+  const leaderBoard = page.locator(`[data-sidebar-right-session="${session.id}"] ${BOARD}:visible`).first()
+  const retainStatus = leaderBoard.locator('[data-retain-error]')
+  await waitForLocator(retainStatus, { description: '保留失败状态条', state: 'visible', timeoutMs: 20_000 })
+  assert.equal(await retainStatus.getAttribute('role'), 'status', '状态条应使用 role=status')
+  assert.equal(
+    (await retainStatus.locator('summary').innerText()).trim(),
+    '2 个槽位保留失败',
+    '多条错误应折叠成计数摘要',
+  )
+  const retainErrorRows = await retainStatus.locator('details > div').count()
+  console.log(`[e2e] 保留失败状态条 details 行数 ${retainErrorRows}`)
+  assert.equal(retainErrorRows, 2, '摘要计数应等于实际错误条数')
+  const retainErrors = await leaderBoard.getAttribute('data-retain-errors')
+  assert.ok(retainErrors?.includes(UNKNOWN_RETAIN_DEV), `data-retain-errors 缺 dev 原因：${retainErrors}`)
+  assert.ok(retainErrors?.includes(UNKNOWN_RETAIN_REVIEW), `data-retain-errors 缺 review 原因：${retainErrors}`)
+  await retainStatus.locator('summary').click()
+  const retainDetails = await retainStatus.innerText()
+  assert.match(retainDetails, new RegExp(`unknown session ${UNKNOWN_RETAIN_DEV}`), '展开后应带宿主原因（dev）')
+  assert.match(retainDetails, new RegExp(`unknown session ${UNKNOWN_RETAIN_REVIEW}`), '展开后应带宿主原因（review）')
+
+  // 撤槽：直接改卡片库，看板下一轮轮询应把状态条清掉。
+  const cardsFile = join(second.home, 'dsh-leader-agent', 'cards.json')
+  const cardsData = JSON.parse(readFileSync(cardsFile, 'utf8'))
+  const doneCard = cardsData.cards.find((card) => card.id === 'e2e-cinema-3')
+  assert.ok(doneCard !== undefined, '种子完成卡应存在')
+  doneCard.slots = {}
+  doneCard.revision = (doneCard.revision ?? 0) + 1
+  doneCard.updatedAt = Date.now()
+  writeFileSync(cardsFile, `${JSON.stringify(cardsData, null, 2)}\n`)
+  await waitFor({
+    description: '撤掉失败槽位后状态条消失',
+    check: async () => (await leaderBoard.locator('[data-retain-error]').count()) === 0,
+    timeoutMs: 15_000,
+  })
+  assert.equal(await leaderBoard.getAttribute('data-retain-errors'), null, '撤槽后不应保留旧失败')
 
   await closeBrowser(browser)
   browser = null
