@@ -4,6 +4,21 @@ import { test } from 'node:test'
 import { startMockProvider } from './e2e/mock-llm.mjs'
 
 /**
+ * 轮询到条件成立；超时抛错，避免固定墙钟在负载下不够。
+ *
+ * @param {() => boolean} check - 条件
+ * @param {number} [timeoutMs] - 超时上限
+ * @returns {Promise<void>} 条件成立时兑现
+ */
+async function until(check, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('等待连接建立超时')
+    await new Promise((resolve) => { setTimeout(resolve, 1) })
+  }
+}
+
+/**
  * 发一个只写了半截请求体的 POST，连接一直处于活动状态。
  *
  * 实例被杀前模型请求可能正在流式进行；`server.close()` 会等这类连接结束，mock 的
@@ -29,8 +44,8 @@ test('stop 不等未结束的请求：活动连接要被直接掐掉', async () 
   const mock = await startMockProvider({ scripts: {} })
   const { req, agent } = startSlowPost(mock)
   try {
-    // 等连接确实建立并打到 mock 的 handler 上。
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    // 等 TCP 连接建立（handler 仍在读半截 body），而不是用固定 100ms 猜。
+    await until(() => req.socket?.connecting === false && !req.socket.destroyed)
     const started = Date.now()
     const finished = mock.stop().then(() => true, () => true)
     const inBudget = await Promise.race([
