@@ -876,6 +876,120 @@ test('中断回报投递失败仍已落盘，并记日志', async () => {
   }
 })
 
+test('插件卸载后的中断回报落盘，重启 dispatcher 后补投', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const store = createNotificationStore({ home })
+  const first = makeDispatcher({ ctx: fixture.ctx, store, workers: fixture.workers })
+  const parent = createParent('parent-1', fixture.delivered)
+  fixture.agents.set('parent-1', parent)
+  const record = await dispatchAndStart(first, {
+    parent,
+    initialMessage: '做一件事',
+    name: '卸载中断',
+    signal: new AbortController().signal,
+  })
+
+  first.dispose()
+  assert.equal(await first.notifyDisposed(record.childId, 'unload'), true)
+  const pending = await store.listPending()
+  assert.equal(pending.length, 1)
+  assert.match(pending[0].text, /会话被销毁，任务中断/)
+
+  const restarted = makeDispatcher({ ctx: fixture.ctx, store, workers: fixture.workers })
+  await restarted.redeliverPending(parent)
+  await waitFor(() => fixture.delivered.length === 1)
+  assert.match(fixture.delivered[0].content[0].text, /会话被销毁，任务中断/)
+})
+
+test('turn/end 结算落盘失败后再 dispose：只留日志，不第二次回报', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const real = createNotificationStore({ home })
+  let failEnqueue = true
+  const logs = []
+  const store = {
+    ...real,
+    async enqueue(notification) {
+      if (failEnqueue) {
+        failEnqueue = false
+        throw new Error('disk full')
+      }
+      return real.enqueue(notification)
+    },
+  }
+  try {
+    const dispatcher = makeDispatcher({
+      ctx: fixture.ctx,
+      store,
+      workers: fixture.workers,
+      logger: (line) => logs.push(line),
+    })
+    const parent = createParent('parent-1', fixture.delivered)
+    fixture.agents.set('parent-1', parent)
+    const record = await dispatchAndStart(dispatcher, {
+      parent,
+      initialMessage: '做一件事',
+      name: '已结束但落盘失败',
+      signal: new AbortController().signal,
+    })
+
+    // turn/end 已冻结 summary，落盘失败后记录仍在内存里；此时再 dispose 只能
+    // 按「这一轮已结束」处理，不能生成第二条中断回报。
+    assert.equal(await fixture.finishTurn(record.childId, { text: '这一轮已结束' }), false)
+    assert.equal(dispatcher.hasInflight(record.childId), false)
+    assert.equal(await dispatcher.notifyDisposed(record.childId, 'detach'), false)
+    assert.equal(fixture.delivered.length, 0)
+    assert.ok(logs.some((line) => line.includes('结算 worker') && line.includes('disk full')))
+  } finally {
+  }
+})
+
+test('turn/end 先开始、dispose 在落盘中途：不重复回报且按完成结算', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const real = createNotificationStore({ home })
+  let release
+  let startedResolve
+  const gate = new Promise((resolve) => { release = resolve })
+  const started = new Promise((resolve) => { startedResolve = resolve })
+  let held = false
+  const store = {
+    ...real,
+    async enqueue(notification) {
+      if (!held) {
+        held = true
+        startedResolve()
+        await gate
+      }
+      return real.enqueue(notification)
+    },
+  }
+  try {
+    const dispatcher = makeDispatcher({ ctx: fixture.ctx, store, workers: fixture.workers })
+    const parent = createParent('parent-1', fixture.delivered)
+    fixture.agents.set('parent-1', parent)
+    const record = await dispatchAndStart(dispatcher, {
+      parent,
+      initialMessage: '做一件事',
+      name: '反序并发',
+      signal: new AbortController().signal,
+    })
+
+    const settling = fixture.finishTurn(record.childId, { text: '这一轮已完成' })
+    await started
+    // settle 已同步冻结 summary；此时 dispose 不算新的中断，不能抢在结算前发失败。
+    assert.equal(dispatcher.hasInflight(record.childId), false)
+    assert.equal(await dispatcher.notifyDisposed(record.childId, 'detach'), false)
+    release()
+    assert.equal(await settling, true)
+    await waitFor(() => fixture.delivered.length === 1)
+    assert.match(fixture.delivered[0].content[0].text, /这一轮已完成/)
+    assert.doesNotMatch(fixture.delivered[0].content[0].text, /任务中断/)
+  } finally {
+  }
+})
+
 test('worker 完成后通知父会话并从队列移除', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')

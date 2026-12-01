@@ -447,10 +447,12 @@ export function apply(ctx) {
 
   // 空闲检测的定时器随插件卸载一起停掉；活着的 worker 会话也一并销毁，否则插件
   // 卸载后它们仍在跑、仍在写会话日志。
-  ctx.on('dispose', () => {
+  ctx.on('dispose', async () => {
     disposed = true
     clearTimeout(indexRetryTimer)
     dispatcher.dispose()
-    void workerSessions.disposeAll('unload')
+    // 返回可等待的 Promise：宿主若按生命周期等待异步卸载，写盘与回报能在退出前
+    // 落完；不能等待的宿主下仍是 best-effort，强杀/SIGINT 不保证。
+    await workerSessions.disposeAll('unload')
   })
 }

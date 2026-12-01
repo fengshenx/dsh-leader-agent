@@ -24,12 +24,13 @@ worker 回合中途被销毁时，leader 只看到 `turn/end` 的「失败：被
 ## Consequences
 
 - 归档、卸载、回滚与宿主销毁都会留下可归因的日志；在飞的派工会收到一条失败回报，不再只剩「被取消：disposed」。
-- 卸载时 dispatcher 已关闭，中断回报会落盘等待下次启动补投；派工绑定回滚发生时还没有在飞记录，只记来源日志，不产生回报。
-- 宿主销毁外部会话若发生在没有派工 `inflight` 记录的用户回合里，只能记 `in-flight=false`，无法补发任务中断；宿主未提供原因时也不猜测。
+- 卸载 handler 返回并 await `disposeAll('unload')`；宿主若按生命周期等待异步卸载，写盘与回报能在退出前完成。宿主不能等待时仍是 best-effort：强杀 / SIGINT 的强制退出可能来不及落盘。dispatcher 在卸载时已关闭，所以中断回报会落盘等待下次启动补投。
+- **残余边界**：`turn/end` 已同步冻结 `summary`、但 `emitNotification` 落盘失败后再 dispose，`hasInflight` 为 false，不会补发中断回报，只留下结算失败日志；此时回合已经结束，下一次 `turn/end` 仍可按原冻结内容重试。
+- 派工绑定回滚发生时还没有在飞记录，只记来源日志，不产生回报；宿主销毁外部会话若发生在没有派工 `inflight` 记录的用户回合里，只能记 `in-flight=false`，无法补发任务中断；宿主未提供原因时也不猜测。
 - 收益：销毁来源可查，回合中的派工中断不再无声；归档仍立即停掉会话。
 
 ## Testing
 
 - `tests/worker-sessions.test.js` 覆盖来源/在飞日志、回报早于宿主 dispose、回报失败仍继续销毁。
-- `tests/projects-remote.test.js` 钉住 `detachSession` 传 `detach`；`tests/dispatch.test.js` 钉住绑卡回滚来源、在飞中断回报、并发 `turn/end` 只发一条。
-- `tests/leader-wiring.test.js` 覆盖宿主 `agent/disposed` 的 `host` 日志。撤掉来源传参或在飞回报时对应用例变红。
+- `tests/projects-remote.test.js` 钉住 `detachSession` 传 `detach`；`tests/dispatch.test.js` 钉住绑卡回滚来源、在飞中断回报、双向并发只发一条、卸载落盘后重启补投、结算落盘失败窗口。
+- `tests/leader-wiring.test.js` 覆盖宿主 `agent/disposed` 的 `host` 日志、在飞时投出中断回报，以及卸载 handler 等待 live worker 的 `dispose()` 完成。撤掉来源传参、in-flight 回报分支或 `record.disposed` 短路时对应用例变红。
