@@ -10,6 +10,8 @@ Status: implemented
 
 - **失败出口放在看板自身**：`BoardPanel` 把 `SlotRetention` 的 `onError` 接到两处——`console.error` 和看板内的 `retainErrors` 状态。状态条以 `role="status"` 显示原始原因，同时写到根节点的 `data-retain-errors`，便于人工/自动化查；`onError` 仍不抛，单槽位失败不卸载整块看板。槽位重新读到状态或被撤掉时清掉旧错误，避免错误条长期停留在已恢复的槽位上。
 - **`onError` 补 sessionId**：回调签名变成 `(message, sessionId)`，看板才能按槽位去重和清理；原调用方只取 message，兼容。
+- **撤槽后的错误按当前 needed 过滤**：失败槽位没有 entry，`sync()` 不会走 `drop`，所以不能只靠 `onDrop` 清错误。`filterRetainErrors(errors, neededKey)` 过滤掉已不在当前卡片里的会话，`board.js` 在 needed 变化时用它更新 `retainErrors`；撤槽后状态条立即消失。
+- **`reported` 可再次失败**：成功保留、`drop`、以及 `sync()` 发现会话已不再需要时清掉 `reported`。同一个 session 恢复后再失败会重新报告，不再被第一次失败的去重挡住。
 - **看板取会话 id 提成纯函数**：`neededSlotSessionIds(cards)` 只读 `slotBindingsOf` 的裸 `sessionId`，不读 `createdBy`；`board.js` 用它生成保留集合。新增 `tests/board-retain-followups.test.js`，造一张没有 `createdBy` 的卡，走保留、`mergeSessionState` 与 `slotViewsForCard`，钉住槽位仍是 running。
 - **升级文档**：在 `docs/limitations.md` 的客户端耦合段补一条「热更不清宿主内存的旧子代理地址，升级后仍需重启一次 App/dsh；重启前旧槽位可能仍报 `subagent/unauthorized`，之后不再产生新地址」。同段压缩了九条冗余表述，文件从 2322 增至 2323 / 2440（余量 5.04%），没有抬天花板。
 
@@ -29,7 +31,11 @@ Status: implemented
 
 ## Testing
 
-- `node --test tests/slot-retain.test.js tests/board-retain-followups.test.js`：16 pass。
-- 双向验证：把 `neededSlotSessionIds` 临时改成只收有 `createdBy` 的卡，board 用例 red（`actual: []` / `expected: ['root-1']`）；还原后 green。
+- `node --test tests/slot-retain.test.js tests/board-retain-followups.test.js`：20 pass。
+- 双向验证：
+  - `neededSlotSessionIds` 临时跳过无 `createdBy` 的卡 → board 用例 red（`actual: []` / `expected: ['root-1']`）；还原 green。
+  - `filterRetainErrors` 临时改成原样返回 → 撤槽错误用例 red（`expected 0` / `actual 1`）；还原 green。
+  - 临时删掉 `reported` 的成功/释放清理 → 恢复后再失败用例 red；还原 green。
+  - 临时删掉 `sync()` 对已撤槽会话的 `reported` 清理 → 撤槽再挂回用例 red（`actual 1` / `expected 2`）；还原 green。
 - `npm run check` exit 0；`npm run build:client` exit 0。
-- 未跑 e2e：状态条是 React 组件内渲染，本卡没有可用的 jsdom；保留失败的不抛与原因传递由单测覆盖，状态条代码靠 review 与人工。
+- 未跑 e2e：状态条是 React 组件内渲染，本卡没有可用的 jsdom；现有 e2e 夹具没有保留失败注入。要稳定触发需要造宿主不认识的槽位并等重试用尽（或加产品测试钩子），成本高于本卡，PR 如实列为未验证。

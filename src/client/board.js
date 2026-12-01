@@ -43,7 +43,7 @@ import {
   resolveBoardAccess,
   sameProjectSummary,
 } from './project-board-data.js'
-import { SlotRetention, neededSlotSessionIds } from './slot-retain.js'
+import { SlotRetention, filterRetainErrors, neededSlotSessionIds } from './slot-retain.js'
 import { BoardCard } from './board-card.js'
 import { CardDetail } from './card-detail.js'
 import { describeCardRemoval } from './card-detail-view.js'
@@ -720,6 +720,13 @@ function BoardPanel({
   }, [])
 
   const cardList = cards
+  // 失败的槽位没有 entry，撤槽时 SlotRetention 不会回调 onDrop；按当前 needed
+  // 过滤错误集合，避免状态条继续展示一个已经不存在的槽位。
+  const neededKey = useMemo(() => neededSlotSessionIds(cardList).join('\n'), [cardList])
+  useEffect(() => {
+    setRetainErrors((previous) => filterRetainErrors(previous, neededKey))
+  }, [neededKey])
+
   const states = useSlotStates(
     cardList,
     getSessions,

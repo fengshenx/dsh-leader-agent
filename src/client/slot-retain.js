@@ -56,6 +56,22 @@ export function neededSlotSessionIds(cards) {
   return [...ids].sort()
 }
 
+/**
+ * 去掉已不在当前 `needed` 集合里的槽位错误。
+ *
+ * 保留失败的槽位没有 entry，`sync()` 不会走 `drop`，所以撤槽时不能只依赖
+ * `onDrop`；看板把当前 needed 拼成稳定的 key，用它过滤错误集合。
+ *
+ * @param {Array<{ sessionId: string, message: string }>} errors - 当前错误
+ * @param {string} neededKey - 换行分隔的当前槽位会话 id
+ * @returns {Array<{ sessionId: string, message: string }>} 过滤后的错误；无变化时返回原数组
+ */
+export function filterRetainErrors(errors, neededKey) {
+  const needed = new Set(neededKey === '' ? [] : neededKey.split('\n'))
+  const next = errors.filter((item) => needed.has(item.sessionId))
+  return next.length === errors.length ? errors : next
+}
+
 export class SlotRetention {
   /**
    * @param {object} options - 选项
@@ -84,7 +100,7 @@ export class SlotRetention {
     this.retryAttempts = retryAttempts
     /** @type {Map<string, { reference: object, unsubscribe?: () => void }>} */
     this.entries = new Map()
-    /** 已报告过的失败：同一个槽位只报一次，不随每次同步重复刷。 */
+    /** 已报告过的失败：同一个槽位只报一次，成功/释放/撤槽时清掉，允许再次失败再报。 */
     this.reported = new Set()
     /** @type {Map<string, ReturnType<typeof setTimeout>>} 待跑的未知会话重试。 */
     this.timers = new Map()
@@ -109,6 +125,9 @@ export class SlotRetention {
     }
     for (const sessionId of this.timers.keys()) {
       if (!needed.has(sessionId)) this.cancelRetry(sessionId)
+    }
+    for (const sessionId of this.reported) {
+      if (!needed.has(sessionId)) this.reported.delete(sessionId)
     }
     for (const sessionId of needed) {
       if (this.entries.has(sessionId) || this.timers.has(sessionId)) continue
@@ -142,6 +161,7 @@ export class SlotRetention {
       return
     }
     this.retries.delete(sessionId)
+    this.reported.delete(sessionId)
     const entry = { reference, unsubscribe: undefined }
     this.entries.set(sessionId, entry)
     reference.ready
@@ -223,6 +243,7 @@ export class SlotRetention {
    */
   drop(sessionId, entry = this.entries.get(sessionId)) {
     this.cancelRetry(sessionId)
+    this.reported.delete(sessionId)
     if (entry === undefined) return
     if (this.entries.get(sessionId) === entry) this.entries.delete(sessionId)
     entry.unsubscribe?.()
