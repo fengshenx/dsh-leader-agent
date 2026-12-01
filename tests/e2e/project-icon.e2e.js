@@ -137,7 +137,18 @@ test('项目图标可改成 emoji、内置字形，并可恢复默认', { timeou
   await page.screenshot({ path: join(artifacts, 'picker-icons.png') })
   console.log(`[e2e] 图标浮层截图 ${join(artifacts, 'picker-icons.png')}`)
   // 非法输入不能落盘：切到 Emoji 页输入一段文字，保存按钮应禁用，记录保持原样。
+  const iconTiles = page.locator('.dsh-leader-agent-icon-picker-tile')
+  const iconFirst = await iconTiles.nth(0).boundingBox()
+  const iconTwelfth = await iconTiles.nth(11).boundingBox()
   await page.locator('[data-icon-tab="emoji"]').click()
+  const emojiTiles = page.locator('.dsh-leader-agent-icon-picker-emoji')
+  assert.equal(await emojiTiles.count(), 48, 'Emoji 快捷项应与图标库同为 12 列 4 行')
+  const emojiFirst = await emojiTiles.nth(0).boundingBox()
+  const emojiTwelfth = await emojiTiles.nth(11).boundingBox()
+  for (const [name, iconBox, emojiBox] of [['首列', iconFirst, emojiFirst], ['末列', iconTwelfth, emojiTwelfth]]) {
+    assert.ok(Math.abs(iconBox.x - emojiBox.x) < 0.5, `${name}应与图标库左对齐`)
+    assert.ok(Math.abs(iconBox.width - emojiBox.width) < 0.5, `${name}应与图标库等宽`)
+  }
   const emojiInput = page.locator('.dsh-leader-agent-icon-picker-input')
   assert.equal(await emojiInput.inputValue(), '', 'Emoji 输入框初始为空')
   await emojiInput.fill('AB')

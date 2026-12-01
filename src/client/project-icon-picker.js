@@ -28,12 +28,12 @@ import {
 /** 样式表 id；已存在时按内容刷新，见 `style-sheet.js`。 */
 const STYLE_ID = 'dsh-leader-agent-project-icon-picker'
 
-/** 常用 emoji；输入框仍接受任意单个 emoji。 */
+/** 常用 emoji；与图标库同为 12 列，48 个正好铺满 4 行，输入框仍接受任意单个 emoji。 */
 const EMOJI_OPTIONS = Object.freeze([
-  '🚀', '📁', '🧪', '🎨', '⚙️', '📊', '🤖', '🌱', '💡', '🔧',
-  '🧭', '🛠️', '📦', '🌐', '🎯', '🧩', '🪄', '📝', '🔍', '🧠',
-  '⚡️', '🛰️', '🧱', '🏗️', '🔭', '🧬', '🧮', '🗂️', '🗓️', '📌',
-  '🧵', '🧰', '🪛', '🧲', '🫧', '🪐', '🛸', '🧿', '🎛️', '🗺️',
+  '🚀', '📁', '🧪', '🎨', '⚙️', '📊', '🤖', '🌱', '💡', '🔧', '🧭', '🛠️',
+  '📦', '🌐', '🎯', '🧩', '🪄', '📝', '🔍', '🧠', '⚡️', '🛰️', '🧱', '🏗️',
+  '🔭', '🧬', '🧮', '🗂️', '🗓️', '📌', '🧵', '🧰', '🪛', '🧲', '🫧', '🪐',
+  '🛸', '🧿', '🎛️', '🗺️', '🧑‍💻', '🐛', '📚', '🔒', '💬', '☁️', '📈', '🧹',
 ])
 
 const STYLE_TEXT = `
@@ -144,7 +144,7 @@ const STYLE_TEXT = `
 
 .dsh-leader-agent-icon-picker-emoji-grid {
   display: grid;
-  grid-template-columns: repeat(10, 32px);
+  grid-template-columns: repeat(12, 32px);
   gap: 4px;
   justify-content: center;
   max-height: 140px;
