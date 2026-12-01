@@ -87,7 +87,8 @@
 | `--dsw-specific-sidebar-fill` | `rgb(249,250,251)` | `rgb(27,27,28)` | 侧栏列与标题行 |
 | `--dsw-specific-bubble` / `-highlight` | `rgb(237,243,254)` / `rgb(211,226,255)` | `rgb(44,44,46)` / `rgb(67,69,74)` | 用户消息气泡与其高亮 |
 | `--dsw-menu-surface-fill` | `rgba(252,253,254,0.7)` | `rgba(48,49,54,0.64)` | 菜单材质底层，配 `backdrop-filter: var(--dsw-menu-backdrop-filter)` |
-| `--dsw-specific-menu` | 同上 | 同上；macOS 下 94% 不透明 | 无 MenuSurface 底衬的浮层 |
+| `--dsw-specific-menu`（macOS） | `rgba(248,249,250,0.94)` | `rgba(48,49,54,0.94)` | 无 MenuSurface 底衬的浮层 |
+| `--dsw-specific-menu`（非 macOS） | `rgba(252,253,254,0.7)` | `rgba(48,49,54,0.64)` | 同上 |
 | `--dsw-alias-menu-group-header-fill` | `rgba(248,249,250,0.94)` | `rgba(48,49,54,0.94)` | 粘性菜单分组标题 |
 
 菜单材质只有一条路：菜单都走基线 `Menu` / `MenuSurface`，材质由 `--dsw-menu-surface-fill` 与 `--dsw-menu-backdrop-filter`（`blur(40px) saturate(150%)`）组成，功能 CSS **不得覆盖这两个值**。macOS 的 vibrancy 例外由主题用 `html[data-platform='darwin']` 自己处理，别在组件里写平台分支去凑。
@@ -128,29 +129,46 @@
 | `--dsw-font-xl-24` | 24 / 32 | 600 | 以下为固定界面档，不跟随用户字号 |
 | `--dsw-font-l-20` | 20 / 28 | 500 | |
 | `--dsw-font-m-18` | **16 / 28** | 500 | 名字里的 18 不是字号 |
-| `--dsw-font-base-16` / `-strong-16` | 16 / 24 | 400 / 500 | |
-| `--dsw-font-s-14` / `-strong-14` | 14 / 22 | 400 / 500 | |
-| `--dsw-font-xs-13` / `-strong-13` | 13 / 20 | 400 / 500 | |
-| `--dsw-font-xxs-12` / `-strong-12` | 12 / 18 | 400 / 500 | |
-| `--dsw-font-xxxs-11` / `-strong-11` | 11 / 14 | 400 / 500 | 最小档，只给密度极高的标签 |
+| `--dsw-font-base-16` / `--dsw-font-base-strong-16` | 16 / 24 | 400 / 500 | |
+| `--dsw-font-s-14` / `--dsw-font-s-strong-14` | 14 / 22 | 400 / 500 | |
+| `--dsw-font-xs-13` / `--dsw-font-xs-strong-13` | 13 / 20 | 400 / 500 | |
+| `--dsw-font-xxs-12` / `--dsw-font-xxs-strong-12` | 12 / 18 | 400 / 500 | |
+| `--dsw-font-xxxs-11` / `--dsw-font-xxxs-strong-11` | 11 / 14 | 400 / 500 | 最小档，只给密度极高的标签 |
+
+strong 档的完整名是 `<scale>-strong-<size>`，不是把 `-strong` 接在 `<scale>-<size>` 后面；上表第二项可直接复制。
 
 每个字体角色都导出六件套：简写 + `-font-family` / `-font-weight` / `-line-height` / `-font-size` / `-font-style`。组件 CSS 用简写，需要单独覆盖某一项时拆件取；**字号必须与行高配对使用**，不要只改其中一个。
 
 ## 圆角与曲线
 
-| 令牌 | 值 | 用途（H = 含边框的外部高度，CSS px） |
-|---|---|---|
-| `--dsw-radius-xs` | 4 | H<20 的小细节：键帽、行内代码、微型控件 |
-| `--dsw-radius-sm` | 8 | H20–28 的紧凑控件：小按钮、紧凑图标按钮、紧凑菜单项 |
-| `--dsw-radius-md` | 12 | H32–40 的标准控件与单行 cell：按钮、输入框、选择器、导航行 |
-| `--dsw-radius-lg` | 16 | 大控件与分组内容：大按钮、多行 cell、代码块、diff 与预览卡、嵌套表单组 |
-| `--dsw-radius-xl` | 20 | 独立内容卡片：设置卡、消息气泡、引导入口卡 |
-| `--dsw-radius-panel` | 28 | 主容器：对话输入框、对话框、主面板、悬浮面板 |
+### 令牌值（`base.css`，可机械核对）
+
+| 令牌 | 值 |
+|---|---|
+| `--dsw-radius-xs` | 4px |
+| `--dsw-radius-sm` | 8px |
+| `--dsw-radius-md` | 12px |
+| `--dsw-radius-lg` | 16px |
+| `--dsw-radius-xl` | 20px |
+| `--dsw-radius-panel` | 28px |
+
+### 呈现约定（宿主样式规范，人工核对）
+
+H 指含边框的外部高度（CSS px）。
+
+| 档 | 高度 H / 典型用途 |
+|---|---|
+| `xs`（4px） | H<20 的小细节：键帽、行内代码、微型控件 |
+| `sm`（8px） | H20–28 的紧凑控件：小按钮、紧凑图标按钮、紧凑菜单项 |
+| `md`（12px） | H32–40 的标准控件与单行 cell：按钮、输入框、选择器、导航行 |
+| `lg`（16px） | 大控件与分组内容：大按钮、多行 cell、代码块、diff 与预览卡、嵌套表单组 |
+| `xl`（20px） | 独立内容卡片：设置卡、消息气泡、引导入口卡 |
+| `panel`（28px） | 主容器：对话输入框、对话框、主面板、悬浮面板 |
 
 - 曲线是**超级椭圆**：`@supports (corner-shape: superellipse(1.5))` 下全局给所有元素及 `::before` / `::after` 设 `--dsw-corner-shape`，圆角比圆弧更「方」一点；不支持的引擎回落到普通圆弧。`corner-shape` 不继承，所以主题用通配选择器铺。
 - **全圆必须配对**：`border-radius: 50%`、`100%` 或胶囊半径要同时写 `corner-shape: round`，否则超级椭圆把圆压成方、把胶囊两端削平。滚动条拇指就是 `999px` + `round` 的标准写法。
-- 嵌套内缩遵循同心圆弧：内层 R = max(0, 外层 R − 内缩距离)（外层 16、内缩 4 → 内层 12）。菜单外层 R16 + 4px 内边距 + R12 菜单项；分段控件同样外层 R12/R16、内缩 4、分段 R8/R12。
-- 设置卡材质是一组固定三件：`border-radius: var(--dsw-radius-xl)`、`border: 0.5px solid var(--dsw-alias-settings-card-stroke)`（解析为 `border-l4`）、`background: var(--dsw-alias-settings-card-fill)`（解析为 `bg-layer-2`）。别给设置卡额外加阴影，那会和浮层材质打架。
+- **呈现约定示例（人工核对）**：嵌套内缩遵循同心圆弧，内层 R = max(0, 外层 R − 内缩距离)（外层 16、内缩 4 → 内层 12）。菜单外层 R16 + 4px 内边距 + R12 菜单项；分段控件同样外层 R12/R16、内缩 4、分段 R8/R12。
+- **呈现约定示例（人工核对）**：设置卡材质是一组固定三件：`border-radius: var(--dsw-radius-xl)`、`border: 0.5px solid var(--dsw-alias-settings-card-stroke)`（解析为 `border-l4`）、`background: var(--dsw-alias-settings-card-fill)`（解析为 `bg-layer-2`）。别给设置卡额外加阴影，那会和浮层材质打架。
 
 ## 高度、发丝线与阴影
 

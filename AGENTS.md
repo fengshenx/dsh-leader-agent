@@ -139,6 +139,7 @@ npm run release:check             # 发版门禁：check + build:client + verify
 |---|---|---|
 | `AGENTS.md` | 每个任务都适用的铁律 + 按任务查阅入口 | 背景、实例、按场景的流程、已链接文档的复述 |
 | `docs/architecture.md` | 有序地图：分层、运行时模型、数据流、持久化布局、宿主契约落点 | 逐文件职责、决策理由、实现状态标注 |
+| `docs/design-system.md` | 宿主视觉令牌与呈现约定快照（不是契约） | 决策理由、像素承诺 |
 | `docs/limitations.md` | 限制是什么、代价是什么 | 实现细节（链到代码或笔记） |
 | `docs/development.md` | 开发环境、实例、构建契约、测试机制 | 架构接缝与运行时语义 |
 | `docs/capability-gaps.md` | 宿主做不到什么，每条带实测依据 | 本仓自己的取舍 |
@@ -152,7 +153,7 @@ npm run release:check             # 发版门禁：check + build:client + verify
 - limitations 跟**边界**走：1–2 句写清做不到什么与代价，推演链回 notes。
 - README 只留概览与最短路径；长文只活在 `docs/`，`docs/` 不进 npm 包，不在此展开。
 
-- 文档体量由 `scripts/doc-budgets.json` 管，`npm run check` 里的 [`scripts/verify-doc-budgets.mjs`](scripts/verify-doc-budgets.mjs) 超限变红；判定细节与 5–12% 边界见 [`scripts/doc-budget.mjs`](scripts/doc-budget.mjs)。`docs/`、根目录与 `growing/**` 的 Markdown 必须全部登记，漏登记同样变红。红了按顺序处理：**搬到对的层 → 压缩 → 抬天花板**；抬天花板要在 PR 里写明为什么，并按同一比例重算余量。**余量 = 天花板 / 当前值 − 1**（计数口径：CJK 字符逐个算 1，非 CJK 按空白分词，代码块与表格都一并计入）。专项下限也在清单里声明；每个任务都要改的 `AGENTS.md` 与高频追加的 `capability-gaps.md` 至少留 10%。
+- 文档体量由 `scripts/doc-budgets.json` 管，`npm run check` 里的 [`scripts/verify-doc-budgets.mjs`](scripts/verify-doc-budgets.mjs) 超限变红；判定细节与 5–12% 边界见 [`scripts/doc-budget.mjs`](scripts/doc-budget.mjs)。`docs/`、根目录与 `growing/**` 的 Markdown 必须全部登记，漏登记同样变红。红了按顺序处理：**搬到对的层 → 压缩 → 抬天花板**；抬天花板要在 PR 里写明为什么，并按同一比例重算余量。**余量 = 天花板 / 当前值 − 1**（CJK 逐字 1，其余按空白分词；代码块/表格计入）。专项下限见清单；每个任务都要改的 `AGENTS.md` 与高频追加的 `capability-gaps.md` 至少 10%。
 - 每条规则自包含，或一行断言加链接指向归属文档；背景与理由链到归属，不就地展开。
 - 别处已有的规则不复制：在归属处改，此处只放链接（宿主限制归 `docs/capability-gaps.md`，构建约束归 `docs/development.md` 与对应 Agent Note）。
 - 清晰度不损时优先压缩。
