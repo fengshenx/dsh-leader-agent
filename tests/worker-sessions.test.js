@@ -832,6 +832,61 @@ test('销毁调宿主 dispose，并从活表与 worker 集合里移除', async (
   assert.equal(await sessions.dispose(sessionId), false)
 })
 
+test('销毁时记录来源与 in-flight，并在宿主 dispose 前回报', async () => {
+  const fixture = createFixture()
+  const lines = []
+  const reports = []
+  let first
+  const sessions = createWorkerSessions({
+    ctx: fixture.ctx,
+    logger: (line) => lines.push(line),
+    isInFlight: (sessionId) => sessionId === first,
+    onDispose: (sessionId, source) => {
+      // 回报必须发生在宿主 dispose 之前，否则 leader 收到的只是一条死会话。
+      assert.equal(fixture.created.find((entry) => entry.sessionId === sessionId)?.disposed, false)
+      reports.push([sessionId, source])
+    },
+  })
+  first = (await sessions.spawn({
+    name: 'a',
+    parentSessionId: 'c',
+    signal: new AbortController().signal,
+  })).sessionId
+  const { sessionId: second } = await sessions.spawn({
+    name: 'b',
+    parentSessionId: 'c',
+    signal: new AbortController().signal,
+  })
+
+  assert.equal(await sessions.dispose(first, 'detach'), true)
+  assert.deepEqual(reports, [[first, 'detach']])
+  assert.match(lines[0], new RegExp(`worker ${first}.*来源：detach.*in-flight=true`))
+
+  await sessions.disposeAll('unload')
+  assert.match(lines.at(-1), new RegExp(`worker ${second}.*来源：unload.*in-flight=false`))
+  assert.equal(fixture.created[1].disposed, true)
+})
+
+test('销毁回报失败仍继续销毁并记日志', async () => {
+  const fixture = createFixture()
+  const lines = []
+  const sessions = createWorkerSessions({
+    ctx: fixture.ctx,
+    logger: (line) => lines.push(line),
+    isInFlight: () => true,
+    onDispose: () => { throw new Error('leader offline') },
+  })
+  const { sessionId } = await sessions.spawn({
+    name: 'w',
+    parentSessionId: 'c',
+    signal: new AbortController().signal,
+  })
+
+  assert.equal(await sessions.dispose(sessionId, 'host'), true)
+  assert.equal(fixture.created[0].disposed, true)
+  assert.match(lines.at(-1), /销毁回报失败.*leader offline/)
+})
+
 test('销毁全部只收在内存的会话', async () => {
   const fixture = createFixture()
   const sessions = createWorkerSessions({ ctx: fixture.ctx })
