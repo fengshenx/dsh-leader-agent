@@ -205,7 +205,7 @@ export function createProjectRemote({ service, cards, workers, workerSessions, s
       // worker 会话是常驻根会话，归档不会自己停掉它：不 dispose 的话它还在内存里
       // 跑、还在写会话日志，而用户以为它已经归档了。
       const disposed = typeof this.workerSessions?.dispose === 'function'
-        ? await this.workerSessions.dispose(sessionId)
+        ? await this.workerSessions.dispose(sessionId, 'detach')
         : false
       return { ...detached, worker, disposed }
     }

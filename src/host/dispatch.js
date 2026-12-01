@@ -176,11 +176,13 @@ export function buildNotificationText(record, outcome) {
   // 带头像与身份的气泡。前缀写进正文会同时污染模型读的事实与用户看到的界面。
   const name = headName(record.name)
   const head = [
-    record.unattributed === true
-      ? record.claimed === true
-        ? `worker「${name}」有一轮执行失败；任务消息已被取走，但还没落成 user/message。`
-        : `worker「${name}」有一轮执行失败，且无法确认是否消费了你的任务。`
-      : `任务「${name}」已结束。`,
+    record.disposed !== undefined
+      ? `worker「${name}」的会话被销毁，任务中断。`
+      : record.unattributed === true
+        ? record.claimed === true
+          ? `worker「${name}」有一轮执行失败；任务消息已被取走，但还没落成 user/message。`
+          : `worker「${name}」有一轮执行失败，且无法确认是否消费了你的任务。`
+        : `任务「${name}」已结束。`,
     `子会话：${record.childId}`,
     `状态：${status}`,
   ]
@@ -193,6 +195,9 @@ export function buildNotificationText(record, outcome) {
       tail.push(record.claimed === true
         ? '注意：这一轮在你的任务消息落成 user/message 前失败；消息已被取走，不在收件箱里。先 read_worker_session 查看，再决定重投或换模型。'
         : '注意：这一轮在你的任务消息被记录进会话前失败；先 read_worker_session 查看，再决定重投或换模型。')
+    }
+    if (record.disposed !== undefined) {
+      tail.push(`注意：会话在回合中被销毁（来源：${record.disposed}），本轮回报不会再到达。`)
     }
     tail.push('下一步：按 leader 协议判断验收、返工或派新工。')
     if (record.model !== undefined) {
@@ -1281,13 +1286,13 @@ export function createDispatcher({
     // 绑不上就销毁刚建的会话——它还没 materialize，磁盘上不会留下半成品。
     if (cardId !== undefined && slot !== undefined) {
       if (typeof bindCardSlot !== 'function') {
-        await workerSessions.dispose(childId)
+        await workerSessions.dispose(childId, 'rollback')
         throw new Error('dsh-leader-agent: 当前装配没有提供 bindCardSlot，无法在派工时绑卡')
       }
       try {
         await bindCardSlot({ cardId, slot, sessionId: childId })
       } catch (error) {
-        await workerSessions.dispose(childId)
+        await workerSessions.dispose(childId, 'rollback')
         throw error
       }
     }
@@ -1555,6 +1560,8 @@ export function createDispatcher({
   async function settleTurn(sessionId, reason, turn) {
     const record = inflight.get(sessionId)
     if (record === undefined) return false
+    // 销毁回报已经占住这一轮：并发的 turn/end 不能再发一条重复通知。
+    if (record.disposed !== undefined) return false
     // 摘要与终态在第一次结算时冻结进记录：落盘失败后下一轮结束时重试的必须是
     // **这一轮**的产物，不能被下一轮的 assistant 文本覆盖。
     if (record.summary === undefined) {
@@ -1710,6 +1717,43 @@ export function createDispatcher({
   // 与 `turn/end`），那是版本契约问题，不是装配期能判定的事。
   const stopTurns = ctx.on('session/event', (session, event) => observeTurn(session, event))
   const stopClaims = ctx.on('agent/inbox/claimed', (payload) => observeClaim(payload))
+
+  /**
+   * 回合在飞时被销毁：把「任务中断」作为失败回报落盘并投给 leader，而不是让
+   * 这个 worker 永远等不到 `turn/end`。调用方在真正 dispose 之前调用，父 agent
+   * 还活着时能立即唤醒 leader；父会话之后才打开时由队列补投。
+   *
+   * @param {string} sessionId - 被销毁的 worker 会话 id
+   * @param {string} source - 销毁入口：detach / unload / rollback / host
+   * @returns {Promise<boolean>} 是否确实结算了一条在飞派工
+   */
+  async function notifyDisposed(sessionId, source) {
+    const record = inflight.get(sessionId)
+    if (record === undefined || record.summary !== undefined) return false
+    record.outcome = 'failed'
+    record.disposed = source
+    record.summary = `会话被销毁，任务中断（来源：${source}）`
+    const judged = { ok: false, error: new Error(record.summary) }
+    let notification
+    try {
+      notification = await emitNotification(record, judged)
+    } catch (error) {
+      // 落盘失败不能把中断记录永久冻住：让下一次 turn/end 还能按正常结算重试。
+      delete record.disposed
+      delete record.summary
+      delete record.outcome
+      throw error
+    }
+    if (inflight.get(sessionId) === record) inflight.delete(sessionId)
+    alertAt.delete(sessionId)
+    try {
+      await deliver(notification, record.parent)
+    } catch (error) {
+      // 已经落盘：投递失败留给补投通道，不能把已中断的回合重新结算一遍。
+      logger(`dsh-leader-agent: 投递 worker ${sessionId} 的中断回报失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    return true
+  }
 
   // 单个 60s 节拍扫全部在飞轮次：没有在跑的 worker 时零动作，不给 leader 发例行询问。
   const stallWatch = createStallWatch({
@@ -1947,6 +1991,31 @@ export function createDispatcher({
      */
     inflightCount() {
       return inflight.size
+    },
+
+    /**
+     * 这个 worker 是否有正在跑的派工回合。
+     *
+     * `summary` 一旦冻结就表示这一轮已进入结算；此时再销毁不能再生成一条重复
+     * 回报，所以以「记录还在且尚未冻结摘要」为判据。
+     *
+     * @param {string} sessionId - 会话 id
+     * @returns {boolean} 是否有在飞回合
+     */
+    hasInflight(sessionId) {
+      const record = inflight.get(sessionId)
+      return record !== undefined && record.summary === undefined
+    },
+
+    /**
+     * 把回合中的销毁写成一条失败回报并投给 leader。
+     *
+     * @param {string} sessionId - 被销毁的 worker 会话 id
+     * @param {string} source - 销毁入口
+     * @returns {Promise<boolean>} 是否确实结算了一条在飞派工
+     */
+    notifyDisposed(sessionId, source) {
+      return notifyDisposed(sessionId, source)
     },
 
     /**

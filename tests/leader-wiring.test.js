@@ -605,6 +605,188 @@ test('装配层：插件卸载后 agent/disposed 不清卡片槽位', async () =
   }
 })
 
+test('装配层：卸载 handler 返回可等待的销毁 Promise', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-home-'))
+  const previousHome = process.env.DSH_HOME
+  const { ctx, holder } = createFakeHost(new Map())
+  process.env.DSH_HOME = home
+  try {
+    apply(ctx)
+    const stopping = holder.handlers.get('dispose')?.()
+    assert.equal(typeof stopping?.then, 'function')
+    await stopping
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('装配层：卸载 handler 等待 live worker 的 dispose 完成', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-home-'))
+  const projectDirectory = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-project-'))
+  const previousHome = process.env.DSH_HOME
+  let releaseDispose
+  const disposeGate = new Promise((resolve) => { releaseDispose = resolve })
+  const { ctx, holder } = createFakeHost(new Map([['session-leader', projectDirectory]]), {
+    sessionPersistence: {},
+    agents: {
+      async create(options) {
+        const id = options.sessionId
+        return {
+          agent: {
+            id,
+            session: { id, header: { id }, append() {} },
+            steer() {},
+            followup() {},
+          },
+          dispose() { return disposeGate },
+        }
+      },
+    },
+  })
+  process.env.DSH_HOME = home
+  try {
+    await writeProjectIndex(home, [{
+      id: 'project-1',
+      name: 'p1',
+      directory: projectDirectory,
+      leaderSessionId: 'session-leader',
+    }])
+    apply(ctx)
+    const service = holder.provided.get(PROJECT_REMOTE_SERVICE_KEY).projects
+    assert.equal(await service.awaitIndex(), true)
+    const parent = {
+      id: 'session-leader',
+      status: 'idle',
+      session: { id: 'session-leader' },
+      followup() {},
+    }
+    await holder.tools.get('spawn_worker').execute(
+      { name: '卸载等待' },
+      { agent: parent, signal: new AbortController().signal },
+    )
+
+    let stopped = false
+    const stopping = holder.handlers.get('dispose')()
+    void stopping.then(() => { stopped = true })
+    await new Promise((resolve) => { setTimeout(resolve, 20) })
+    // handler 仍在等 handle.dispose()：promise 不能先 resolve。
+    assert.equal(stopped, false)
+    releaseDispose()
+    await stopping
+    assert.equal(stopped, true)
+  } finally {
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(home, { recursive: true, force: true })
+    await rm(projectDirectory, { recursive: true, force: true })
+  }
+})
+
+test('装配层：宿主销毁 worker 时记录来源 host 与 in-flight', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-home-'))
+  const projectDirectory = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-project-'))
+  const previousHome = process.env.DSH_HOME
+  const { ctx, holder } = createFakeHost(new Map([['worker-host', projectDirectory]]))
+  process.env.DSH_HOME = home
+  try {
+    await writeProjectIndex(home, [{
+      id: 'project-1',
+      name: 'p1',
+      directory: projectDirectory,
+      leaderSessionId: 'session-leader',
+    }])
+    await writeWorkerRegistry(home, [{
+      childId: 'worker-host',
+      parentSessionId: 'session-leader',
+      name: 'w',
+      registeredAt: 1,
+      lastUsedAt: 1,
+    }])
+    apply(ctx)
+    const service = holder.provided.get(PROJECT_REMOTE_SERVICE_KEY).projects
+    assert.equal(await service.awaitIndex(), true)
+    const disposed = holder.handlers.get('agent/disposed')
+    // 登记表收编是启动期的异步任务；重复触发到它落地即可，事件本身幂等。
+    for (let attempt = 0; attempt < 100 && !holder.logs.some((line) => line.includes('来源：host')); attempt += 1) {
+      disposed({ agent: { id: 'worker-host' } })
+      await new Promise((resolve) => { setTimeout(resolve, 10) })
+    }
+    assert.ok(
+      holder.logs.some((line) => line.includes('worker worker-host')
+        && line.includes('来源：host')
+        && line.includes('in-flight=false')),
+      `缺少宿主销毁日志：${holder.logs.join(' / ')}`,
+    )
+  } finally {
+    holder.handlers.get('dispose')?.()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(home, { recursive: true, force: true })
+    await rm(projectDirectory, { recursive: true, force: true })
+  }
+})
+
+test('装配层：宿主销毁在飞 worker 时投出中断回报', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-home-'))
+  const projectDirectory = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-project-'))
+  const previousHome = process.env.DSH_HOME
+  const delivered = []
+  let workerId
+  const { ctx, holder } = createFakeHost(new Map([['session-leader', projectDirectory]]), {
+    sessionPersistence: {},
+    agents: {
+      async create(options) {
+        const id = options.sessionId
+        workerId = id
+        return {
+          agent: {
+            id,
+            session: { id, header: { id }, append() {} },
+            steer() {},
+            followup() {},
+          },
+          async dispose() {},
+        }
+      },
+    },
+  })
+  process.env.DSH_HOME = home
+  try {
+    await writeProjectIndex(home, [{
+      id: 'project-1',
+      name: 'p1',
+      directory: projectDirectory,
+      leaderSessionId: 'session-leader',
+    }])
+    apply(ctx)
+    const service = holder.provided.get(PROJECT_REMOTE_SERVICE_KEY).projects
+    assert.equal(await service.awaitIndex(), true)
+    const parent = {
+      id: 'session-leader',
+      status: 'idle',
+      session: { id: 'session-leader' },
+      followup(message) { delivered.push(message) },
+    }
+    const exec = { agent: parent, signal: new AbortController().signal }
+    const spawned = await holder.tools.get('spawn_worker').execute({ name: '在飞' }, exec)
+    await holder.tools.get('message_worker').execute({ sessionId: spawned.childId, message: '做一件事' }, exec)
+
+    holder.handlers.get('agent/disposed')({ agent: { id: workerId } })
+    assert.equal(await waitFor(() => delivered.length === 1), true)
+    assert.match(delivered[0].content[0].text, /会话被销毁，任务中断/)
+    assert.match(delivered[0].content[0].text, /来源：host/)
+    assert.match(delivered[0].content[0].text, /状态：failed/)
+  } finally {
+    await holder.handlers.get('dispose')?.()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(home, { recursive: true, force: true })
+    await rm(projectDirectory, { recursive: true, force: true })
+  }
+})
+
 test('装配层：detachSession 抛错只记日志，其它卡照常清理', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-home-'))
   const projectDirectory = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-project-'))

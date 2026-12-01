@@ -319,8 +319,8 @@ test('归档 worker 会话时顺带销毁常驻 agent', async () => {
   const { ctx } = fakeCtx()
   const disposed = []
   const workerSessions = {
-    async dispose(sessionId) {
-      disposed.push(sessionId)
+    async dispose(sessionId, source) {
+      disposed.push([sessionId, source])
       return true
     },
   }
@@ -335,7 +335,7 @@ test('归档 worker 会话时顺带销毁常驻 agent', async () => {
   const result = await remote.detachSession('s5')
 
   // 归档只从列表里摘掉是不够的：常驻会话不 dispose 就还在内存里跑、还在写日志。
-  assert.deepEqual(disposed, ['s5'])
+  assert.deepEqual(disposed, [['s5', 'detach']])
   assert.equal(result.disposed, true)
 })
 

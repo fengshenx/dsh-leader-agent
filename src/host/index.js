@@ -176,6 +176,10 @@ export function apply(ctx) {
   // worker 会话管理器要用登记表的同步判定（会话头没有 subagent 标记了，只有登记
   // 知道谁是 worker）。模型选择也随登记表落盘：rc.2 的 `agents.resume` 只从
   // agentOptions 取 route，冷恢复不传回它，自定义模型的 worker 首轮会失败。
+  // 派工器要等项目和卡片服务装配完才建；workerSessions 先拿一个可替换的探针，
+  // 建好后指向真正的在飞表。归档、卸载、回滚三条路径都经过同一处 dispose。
+  let inflightProbe = () => false
+  let disposedReporter = async () => {}
   const workerSessions = createWorkerSessions({
     ctx,
     logger,
@@ -183,6 +187,8 @@ export function apply(ctx) {
       const record = await workers.get(sessionId)
       return normalizeModelSelection(record?.agentOptions)
     },
+    isInFlight: (sessionId) => inflightProbe(sessionId),
+    onDispose: (sessionId, source) => disposedReporter(sessionId, source),
   })
   // 换 leader 后的接管要同时改登记表、通知队列与派工器内存态，而派工器依赖项目
   // 服务（身份判定、worker 目录），只能晚绑定：先占位，装配完再换成真动作。
@@ -283,6 +289,8 @@ export function apply(ctx) {
     getAutoResumeLimit: () => settings.get().autoResumeLimit,
     logger,
   })
+  inflightProbe = (sessionId) => dispatcher.hasInflight(sessionId)
+  disposedReporter = (sessionId, source) => dispatcher.notifyDisposed(sessionId, source)
 
   // 装配收尾：接管动作依赖上面全部组件，现在才成形。
   handover = createLeaderHandover({ projects, workers, notifications: store, dispatcher, logger })
@@ -389,6 +397,15 @@ export function apply(ctx) {
   // 从活表里摘掉：否则后续 `message_worker` 会投给一个死会话，回执成功而 worker
   // 一动不动。
   ctx.on('agent/disposed', ({ agent }) => {
+    // 宿主侧销毁没有携带原因，只拿得到 agent；能在飞表里找到回合时，至少把
+    // 「任务中断」回报给 leader，而不是只留一条被取消的 turn/end。
+    if (workerSessions.isWorkerSession(agent.id)) {
+      const inFlight = dispatcher.hasInflight(agent.id)
+      logger(`dsh-leader-agent: 宿主销毁 worker ${agent.id}（来源：host，in-flight=${inFlight}，原因=宿主未提供）`)
+      void dispatcher.notifyDisposed(agent.id, 'host').catch((error) => {
+        logger(`dsh-leader-agent: worker ${agent.id} 的宿主销毁回报失败：${error instanceof Error ? error.message : String(error)}`)
+      })
+    }
     dispatcher.markDisposed(agent.id)
     workerSessions.forget(agent.id)
     // 宿主自己销毁会话（会话管理删除、外部归档）时，卡片上的槽位就是死引用；
@@ -430,10 +447,12 @@ export function apply(ctx) {
 
   // 空闲检测的定时器随插件卸载一起停掉；活着的 worker 会话也一并销毁，否则插件
   // 卸载后它们仍在跑、仍在写会话日志。
-  ctx.on('dispose', () => {
+  ctx.on('dispose', async () => {
     disposed = true
     clearTimeout(indexRetryTimer)
     dispatcher.dispose()
-    void workerSessions.disposeAll()
+    // 返回可等待的 Promise：宿主若按生命周期等待异步卸载，写盘与回报能在退出前
+    // 落完；不能等待的宿主下仍是 best-effort，强杀/SIGINT 不保证。
+    await workerSessions.disposeAll('unload')
   })
 }

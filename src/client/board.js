@@ -30,7 +30,6 @@ import {
   nextDoneWatermark,
   reconcileBoardOverlays,
   removeCardFromList,
-  slotBindingsOf,
   slotViewsForCard,
   sortActiveCards,
   sortDoneCards,
@@ -44,7 +43,7 @@ import {
   resolveBoardAccess,
   sameProjectSummary,
 } from './project-board-data.js'
-import { SlotRetention } from './slot-retain.js'
+import { SlotRetention, filterRetainErrors, neededSlotSessionIds } from './slot-retain.js'
 import { BoardCard } from './board-card.js'
 import { CardDetail } from './card-detail.js'
 import { describeCardRemoval } from './card-detail-view.js'
@@ -336,9 +335,12 @@ function sameStatuses(left, right) {
  * @param {object[]} cards - 当前卡片
  * @param {() => object | undefined} getSessions - 取会话服务的延迟取值器
  * @param {Function} [useSessionStatus] - 宿主会话状态 hook，槽位没注入时为 `undefined`
+ * @param {(message: string, sessionId: string) => void} [onRetainError] - 保留失败出口
+ * @param {(sessionId: string) => void} [onRetainState] - 会话重新读到状态时清掉旧失败
+ * @param {(sessionId: string) => void} [onRetainDrop] - 槽位撤掉时清掉旧失败
  * @returns {Map<string, object>} 会话 id 到状态
  */
-function useSlotStates(cards, getSessions, useSessionStatus) {
+function useSlotStates(cards, getSessions, useSessionStatus, onRetainError, onRetainState, onRetainDrop) {
   const [snapshots, setSnapshots] = useState(() => new Map())
   const retention = useRef(undefined)
   const latest = useRef(getSessions)
@@ -346,15 +348,7 @@ function useSlotStates(cards, getSessions, useSessionStatus) {
   // 依赖用 id 排序串而不是 Set 本身：卡片每 2 秒轮询都会换一个新数组，用 Set
   // 当依赖会让同步效果每 2 秒跑一次——保留失败的槽位不在账本里，每次都会再
   // retain 一遍，日志被去重挡住但底层调用没停。
-  const neededKey = useMemo(() => {
-    const ids = new Set()
-    for (const card of cards) {
-      for (const binding of slotBindingsOf(card)) {
-        if (binding.sessionId !== '') ids.add(binding.sessionId)
-      }
-    }
-    return [...ids].sort().join('\n')
-  }, [cards])
+  const neededKey = useMemo(() => neededSlotSessionIds(cards).join('\n'), [cards])
   const needed = useMemo(
     () => new Set(neededKey === '' ? [] : neededKey.split('\n')),
     [neededKey],
@@ -386,6 +380,7 @@ function useSlotStates(cards, getSessions, useSessionStatus) {
         return sessions.retain(sessionId, { source: 'dshLeaderBoard' })
       },
       onState: (sessionId, state) => {
+        onRetainState?.(sessionId)
         setSnapshots((previous) => {
           const current = previous.get(sessionId)
           // 宿主每次发布都重建快照对象，值没变就不必换表——换表会让整棵看板重渲染
@@ -400,12 +395,20 @@ function useSlotStates(cards, getSessions, useSessionStatus) {
         })
       },
       onDrop: (sessionId) => {
+        onRetainDrop?.(sessionId)
         setSnapshots((previous) => {
           if (!previous.has(sessionId)) return previous
           const next = new Map(previous)
           next.delete(sessionId)
           return next
         })
+      },
+      onError: (message, sessionId) => {
+        if (onRetainError === undefined) {
+          console.warn(message)
+          return
+        }
+        onRetainError(message, sessionId)
       },
     })
   }
@@ -701,8 +704,37 @@ function BoardPanel({
     rememberBoard(project.id, project, cards)
   }, [project, cards, loaded])
 
+  // 保留失败的可见出口：SlotRetention 已经保证单条失败不抛进 React，这里把
+  // 原因同时送到 console 与看板内的状态条，避免只剩一个没有原因的空心圈。
+  const [retainErrors, setRetainErrors] = useState(() => [])
+  const reportRetainError = useCallback((message, sessionId) => {
+    console.error(`dsh-leader-agent: ${message}`)
+    setRetainErrors((previous) => previous.some((item) => item.sessionId === sessionId)
+      ? previous
+      : [...previous, { sessionId, message }])
+  }, [])
+  const clearRetainError = useCallback((sessionId) => {
+    setRetainErrors((previous) => previous.some((item) => item.sessionId === sessionId)
+      ? previous.filter((item) => item.sessionId !== sessionId)
+      : previous)
+  }, [])
+
   const cardList = cards
-  const states = useSlotStates(cardList, getSessions, useSessionStatus)
+  // 失败的槽位没有 entry，撤槽时 SlotRetention 不会回调 onDrop；按当前 needed
+  // 过滤错误集合，避免状态条继续展示一个已经不存在的槽位。
+  const neededKey = useMemo(() => neededSlotSessionIds(cardList).join('\n'), [cardList])
+  useEffect(() => {
+    setRetainErrors((previous) => filterRetainErrors(previous, neededKey))
+  }, [neededKey])
+
+  const states = useSlotStates(
+    cardList,
+    getSessions,
+    useSessionStatus,
+    reportRetainError,
+    clearRetainError,
+    clearRetainError,
+  )
 
   const { active, done } = useMemo(() => ({
     active: sortActiveCards(
@@ -898,10 +930,28 @@ function BoardPanel({
 
   return createElement(
     'div',
-    { className: 'dsh-leader-agent-board', 'data-mode': mode, 'data-theme': scheme },
+    {
+      className: 'dsh-leader-agent-board',
+      'data-mode': mode,
+      'data-theme': scheme,
+      'data-retain-errors': retainErrors.length === 0
+        ? undefined
+        : retainErrors.map((item) => item.message).join('；'),
+    },
     createElement(
       'div',
       { className: listClass },
+      retainErrors.length > 0
+        ? createElement(
+            'div',
+            {
+              className: 'dsh-leader-agent-board-empty-hint',
+              role: 'status',
+              'data-retain-error': '',
+            },
+            retainErrors.map((item) => createElement('div', { key: item.sessionId }, item.message)),
+          )
+        : null,
       createElement(
         'div',
         { className: 'dsh-leader-agent-board-stage' },

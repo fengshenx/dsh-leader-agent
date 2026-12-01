@@ -53,9 +53,18 @@ function explainOccupiedError(error, sessionId) {
  * @param {(message: string) => void} [options.logger] - 日志输出
  * @param {(sessionId: string) => Promise<object | undefined>} [options.resolveSessionSelection] -
  *   冷恢复时按会话 id 读回创建时的模型选择；返回 undefined 表示沿用旧行为
+ * @param {(sessionId: string) => boolean} [options.isInFlight] - 该会话是否有正在跑的派工回合
+ * @param {(sessionId: string, source: string) => Promise<void> | void} [options.onDispose] -
+ *   dispose 前通知派工器；用于把中断回报给 leader
  * @returns {object} 管理器
  */
-export function createWorkerSessions({ ctx, logger = () => {}, resolveSessionSelection }) {
+export function createWorkerSessions({
+  ctx,
+  logger = () => {},
+  resolveSessionSelection,
+  isInFlight = () => false,
+  onDispose = () => {},
+}) {
   /** @type {Map<string, object>} 活着的 worker 会话，值为 `AgentHandle` */
   const live = new Map()
   /**
@@ -243,9 +252,19 @@ export function createWorkerSessions({ ctx, logger = () => {}, resolveSessionSel
    * 销毁一个 worker 会话。
    *
    * @param {string} sessionId - 会话 id
+   * @param {string} [source] - 销毁入口：detach / unload / rollback / host
    * @returns {Promise<boolean>} 是否确实销毁了一个在内存里的会话
    */
-  async function disposeOne(sessionId) {
+  async function disposeOne(sessionId, source = 'unknown') {
+    const inFlight = isInFlight(sessionId) === true
+    logger(`dsh-leader-agent: worker ${sessionId} 被销毁（来源：${source}，in-flight=${inFlight}）`)
+    if (inFlight) {
+      try {
+        await onDispose(sessionId, source)
+      } catch (error) {
+        logger(`dsh-leader-agent: worker ${sessionId} 的销毁回报失败（来源：${source}）：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
     const handle = live.get(sessionId)
     live.delete(sessionId)
     workerIds.delete(sessionId)
@@ -530,22 +549,24 @@ export function createWorkerSessions({ ctx, logger = () => {}, resolveSessionSel
     },
 
     /**
-     * 销毁一个 worker 会话（归档、删除项目、插件卸载时用）。
+     * 销毁一个 worker 会话（归档、删除项目、派工回滚时用）。
      *
      * @param {string} sessionId - 会话 id
+     * @param {string} [source] - 销毁入口：detach / rollback / host；缺省 unknown
      * @returns {Promise<boolean>} 是否确实销毁了一个在内存里的会话
      */
-    dispose(sessionId) {
-      return disposeOne(sessionId)
+    dispose(sessionId, source = 'unknown') {
+      return disposeOne(sessionId, source)
     },
 
     /**
      * 销毁全部在内存的 worker 会话（插件卸载）。
      *
+     * @param {string} [source] - 销毁入口；卸载路径固定传 unload
      * @returns {Promise<void>} 全部处理完
      */
-    async disposeAll() {
-      await Promise.all([...live.keys()].map((id) => disposeOne(id)))
+    async disposeAll(source = 'unload') {
+      await Promise.all([...live.keys()].map((id) => disposeOne(id, source)))
     },
   }
 }
