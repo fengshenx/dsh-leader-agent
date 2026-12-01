@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { SlotRetention, isUnknownSessionError } from '../src/client/slot-retain.js'
+import { SlotRetention, filterRetainErrors, isUnknownSessionError } from '../src/client/slot-retain.js'
 
 /**
  * 造一个假的会话引用。
@@ -130,7 +130,7 @@ test('保留失败要报告，同一个会话只报一次', () => {
   assert.match(errors[0], /sessions\.retain: unknown session nope/)
 })
 
-test('保留就绪失败也要报告，且撤掉再加回不重复报', async () => {
+test('保留就绪失败也要报告，撤掉再加回会重新报告', async () => {
   const errors = []
   const retention = new SlotRetention({
     retain: () => ({ ready: Promise.reject(new Error('打开失败')), release: () => {} }),
@@ -143,8 +143,9 @@ test('保留就绪失败也要报告，且撤掉再加回不重复报', async ()
   retention.sync(new Set([]))
   retention.sync(new Set(['s1']))
   await flush()
-  assert.equal(errors.length, 1)
+  assert.equal(errors.length, 2)
   assert.match(errors[0], /打开失败/)
+  assert.match(errors[1], /打开失败/)
 })
 
 test('宿主其它错误只报告、不抛：一个槽位失败不能炸掉整块看板', () => {
@@ -250,4 +251,125 @@ test('dispose 释放全部保留的会话，且不再回调状态更新', async 
   assert.deepEqual(record.released, ['s1', 's2'])
   assert.equal(retention.entries.size, 0)
   assert.deepEqual(record.dropped, [])
+})
+
+test('保留失败把原因与会话 id 交给看板 onError', () => {
+  const reports = []
+  const retention = new SlotRetention({
+    retain: () => { throw new Error('subagent/unauthorized') },
+    onState: () => {},
+    onDrop: () => {},
+    onError: (message, sessionId) => { reports.push({ message, sessionId }) },
+    retryAttempts: 0,
+  })
+  assert.doesNotThrow(() => retention.sync(new Set(['root-1'])))
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].sessionId, 'root-1')
+  assert.match(reports[0].message, /看板无法保留会话 root-1/)
+  assert.match(reports[0].message, /subagent\/unauthorized/)
+})
+
+test('未知会话重试用尽：onError 带上会话与宿主原因', async () => {
+  const reports = []
+  const retention = new SlotRetention({
+    retain: () => { throw new Error('sessions.retain: unknown session root-1') },
+    onState: () => {},
+    onDrop: () => {},
+    onError: (message, sessionId) => { reports.push({ message, sessionId }) },
+    retryAttempts: 1,
+    retryDelayMs: 1,
+  })
+  retention.sync(new Set(['root-1']))
+  await waitTimers()
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].sessionId, 'root-1')
+  assert.match(reports[0].message, /sessions\.retain: unknown session root-1/)
+})
+
+test('失败槽位撤掉后错误从可见集合消失', () => {
+  const errors = []
+  const retention = new SlotRetention({
+    retain: () => { throw new Error('subagent/unauthorized') },
+    onState: () => {},
+    onDrop: () => {},
+    onError: (message, sessionId) => { errors.push({ message, sessionId }) },
+    retryAttempts: 0,
+  })
+  retention.sync(new Set(['root-1']))
+  assert.equal(errors.length, 1)
+  retention.sync(new Set([]))
+  assert.equal(filterRetainErrors(errors, '').length, 0)
+  assert.equal(filterRetainErrors(errors, 'root-1').length, 1)
+})
+
+test('同一会话恢复后再失败，第二次仍能报告', () => {
+  let attempt = 0
+  const reports = []
+  const retention = new SlotRetention({
+    retain: () => {
+      attempt += 1
+      if (attempt === 1) throw new Error('第一次失败')
+      if (attempt === 2) {
+        return {
+          ready: Promise.resolve({
+            session: { getSnapshot: () => ({ running: true }), subscribe: () => () => {} },
+          }),
+          release: () => {},
+        }
+      }
+      throw new Error('第二次失败')
+    },
+    onState: () => {},
+    onDrop: () => {},
+    onError: (message, sessionId) => { reports.push({ message, sessionId }) },
+    retryAttempts: 0,
+  })
+  retention.sync(new Set(['s1']))
+  assert.equal(reports.length, 1)
+  retention.sync(new Set(['s1']))
+  assert.equal(retention.reported.has('s1'), false)
+  retention.sync(new Set([]))
+  retention.sync(new Set(['s1']))
+  assert.equal(reports.length, 2)
+  assert.match(reports[1].message, /第二次失败/)
+})
+
+test('失败槽位撤掉再挂回，第二次失败仍报告', () => {
+  let calls = 0
+  const reports = []
+  const retention = new SlotRetention({
+    retain: () => {
+      calls += 1
+      throw new Error(`第${calls}次失败`)
+    },
+    onState: () => {},
+    onDrop: () => {},
+    onError: (message, sessionId) => { reports.push({ message, sessionId }) },
+    retryAttempts: 0,
+  })
+  retention.sync(new Set(['s1']))
+  retention.sync(new Set([]))
+  retention.sync(new Set(['s1']))
+  assert.equal(reports.length, 2)
+  assert.match(reports[1].message, /第2次失败/)
+})
+
+test('撤槽后迟到的 ready 失败不再报告', async () => {
+  let rejectReady
+  const reports = []
+  const retention = new SlotRetention({
+    retain: () => ({
+      ready: new Promise((resolve, reject) => { rejectReady = reject }),
+      release: () => {},
+    }),
+    onState: () => {},
+    onDrop: () => {},
+    onError: (message, sessionId) => { reports.push({ message, sessionId }) },
+    retryAttempts: 0,
+  })
+  retention.sync(new Set(['s1']))
+  retention.sync(new Set([]))
+  rejectReady(new Error('迟到的打开失败'))
+  await flush()
+  assert.equal(reports.length, 0)
 })
