@@ -11,7 +11,7 @@ bundle 只贡献一层插件配置（`cordis.patch.yml`），实现分四处，�
 | 层 | 位置 | 运行位置 | 职责 |
 |---|---|---|---|
 | 宿主侧 | `src/host/` | Node 进程 | 工具、派工、会话生命周期、卡片与项目存储、项目通道、提示词注入 |
-| 客户端 | `src/client/` | 浏览器进程 | 左栏项目区块、项目树、右栏看板、agent 消息气泡（leader 任务 / worker 回报）、弹窗与提示条 |
+| 客户端 | `src/client/` | 浏览器进程 | 项目区块、项目树、右栏看板、agent 消息气泡（leader 任务 / worker 回报）、弹窗与提示条；[design-system.md](design-system.md) |
 | 共用 | `src/shared/` | 两端 | 纯函数与消息来源约定（frontmatter 解析、项目共享规则、回报 source kind） |
 | 协议层 | `.agents/skills/` | 模型上下文 | `leader-mode` 派工协议、`init-leader-agent` 初始化方法与宣传片流水线（[入口](../README.md#文档)） |
 
