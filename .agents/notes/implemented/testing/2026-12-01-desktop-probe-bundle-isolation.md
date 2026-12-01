@@ -4,7 +4,9 @@ Status: implemented
 
 ## Problem
 
-`desktop-remove.integration.test.js` 的假 `.app` 固定用 `local.dsh.probe-start`。LaunchServices 按 bundle id 识别应用：探针 app、真实启动、并发的另一份 `check`、以及临时目录已删后残留的注册，都会被认成同一个应用；`open --env` 于是返回 `was already running` 并丢掉 `DSH_HOME`，`desktop.mjs` 按 fail-loud 退出 1。失败与被测的数据根逻辑无关，只在同机资源竞争时偶发；`lsregister -dump` 可见同一 id 的多条失效临时路径。
+`desktop-remove.integration.test.js` 的假 `.app` 固定用 `local.dsh.probe-start`。LaunchServices 按 bundle id 识别应用：**残留登记、未退实例、并发检查都可能共用同一个应用身份**；`open --env` 于是可能返回 `was already running` 并丢掉 `DSH_HOME`，`desktop.mjs` 按 fail-loud 退出 1。失败与被测的数据根逻辑无关，只在同机资源竞争时偶发。
+
+本机 `lsregister -dump` 能看到同一 id 的多条失效临时路径，但旧用例单跑仍可绿：残留登记不是「必然变红」的已证实条件，不能把它写成唯一主因；隔离的目标是去掉共享身份，不依赖具体触发顺序。
 
 ## Decision
 
@@ -22,13 +24,14 @@ Status: implemented
 
 ## Consequences
 
-- 每个假 app 在 LaunchServices 留一条唯一登记；临时路径删除后旧登记可能还在，但不会再和新的唯一 id 碰撞。
+- 每个实际启动的假 app 用唯一 id；用例清理阶段 best-effort 注销自己的 bundle 路径，失败只告警，不改变测试结论。
+- 只清本次造的那份，历史/并发/其它测试的 LaunchServices 登记不碰；系统数据库里已有的旧 fixed id 登记不会被本测试清理。
 - 每次启动多造一个很小的 `.app`；macOS 集成用例多几毫秒，探针/启动预算不变。
 - Windows 路径未改；生产 `desktop.mjs` 行为未改。
-- 代价是 LaunchServices 里会积累过期唯一登记，本测试不负责清理系统数据库；这比误撞生产/并发安全。
+- 注销是 best-effort：应用仍在运行或 LaunchServices 拒绝时记录诊断后放弃，不为此让测试变红。
 
 收益：测试不再因固定 bundle id 把另一份探针误认成「已在运行」，并发 `check` 和上次残留不再打断真实启动断言。
 
 ## Testing
 
-`tests/desktop-remove.integration.test.js` 的假 app 用例与 unique-id 回归用例；本机三组「`npm run check` + 单跑该文件」并发连续 3 轮全绿，`check` 1583 pass / 17 skip。对照旧固定 id：`lsregister` 里多条失效临时路径，`open` 明确报 `Application … was already running and so the additional environment variables could not be set.`；唯一 id 后同场景通过。
+`tests/desktop-remove.integration.test.js` 的假 app 用例与 unique-id 回归用例；本机三组「`npm run check` + 单跑该文件」并发连续 3 轮全绿。对照旧固定 id：`lsregister` 里多条失效临时路径，`open` 明确报 `Application … was already running and so the additional environment variables could not be set.`；唯一 id 后同场景通过。清理前后 `lsregister -dump` 的 `local.dsh.probe-start` 计数 811 → 811，未再线性增长。
