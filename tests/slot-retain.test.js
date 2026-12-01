@@ -353,3 +353,23 @@ test('失败槽位撤掉再挂回，第二次失败仍报告', () => {
   assert.equal(reports.length, 2)
   assert.match(reports[1].message, /第2次失败/)
 })
+
+test('撤槽后迟到的 ready 失败不再报告', async () => {
+  let rejectReady
+  const reports = []
+  const retention = new SlotRetention({
+    retain: () => ({
+      ready: new Promise((resolve, reject) => { rejectReady = reject }),
+      release: () => {},
+    }),
+    onState: () => {},
+    onDrop: () => {},
+    onError: (message, sessionId) => { reports.push({ message, sessionId }) },
+    retryAttempts: 0,
+  })
+  retention.sync(new Set(['s1']))
+  retention.sync(new Set([]))
+  rejectReady(new Error('迟到的打开失败'))
+  await flush()
+  assert.equal(reports.length, 0)
+})

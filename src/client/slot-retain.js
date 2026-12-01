@@ -179,6 +179,8 @@ export class SlotRetention {
         entry.unsubscribe = binding.session.subscribe(read)
       })
       .catch((error) => {
+        // 撤槽后才 reject 的 ready 不能再报：该槽位已经不在看板上。
+        if (this.entries.get(sessionId) !== entry) return
         // 保留失败：状态表里不出现这一项，槽位显示为未知
         this.report(sessionId, `看板打开会话 ${sessionId} 失败，槽位状态未知：${error instanceof Error ? error.message : String(error)}`)
       })

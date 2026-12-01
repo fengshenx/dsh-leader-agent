@@ -31,11 +31,12 @@ Status: implemented
 
 ## Testing
 
-- `node --test tests/slot-retain.test.js tests/board-retain-followups.test.js`：20 pass。
+- `node --test tests/slot-retain.test.js tests/board-retain-followups.test.js`：21 pass。
 - 双向验证：
   - `neededSlotSessionIds` 临时跳过无 `createdBy` 的卡 → board 用例 red（`actual: []` / `expected: ['root-1']`）；还原 green。
   - `filterRetainErrors` 临时改成原样返回 → 撤槽错误用例 red（`expected 0` / `actual 1`）；还原 green。
   - 临时删掉 `reported` 的成功/释放清理 → 恢复后再失败用例 red；还原 green。
   - 临时删掉 `sync()` 对已撤槽会话的 `reported` 清理 → 撤槽再挂回用例 red（`actual 1` / `expected 2`）；还原 green。
+  - 临时删掉 `ready` 失败回调里的 withdrawn-entry 守卫 → 撤槽后迟到失败用例 red（`actual 1` / `expected 0`）；还原 green。
 - `npm run check` exit 0；`npm run build:client` exit 0。
 - 未跑 e2e：状态条是 React 组件内渲染，本卡没有可用的 jsdom；现有 e2e 夹具没有保留失败注入。要稳定触发需要造宿主不认识的槽位并等重试用尽（或加产品测试钩子），成本高于本卡，PR 如实列为未验证。
