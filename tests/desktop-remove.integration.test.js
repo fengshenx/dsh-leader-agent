@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   readlinkSync, realpathSync, rmSync, statSync, writeFileSync,
@@ -160,17 +160,22 @@ function snapshotTree(root) {
  * @returns {string} .app 绝对路径
  */
 function writeFakeApp(root, capturePath) {
-  const bundle = join(root, 'DshProbeStart.app')
+  // LaunchServices 按 bundle id 识别应用：固定 id 会让同机旧的探针/真实启动
+  // 互相判成「already running」，`open --env` 于是丢掉 DSH_HOME。每次造 app
+  // 都用唯一 id、唯一路径与唯一可执行文件名，避免撞上别的测试或上次残留。
+  const suffix = randomUUID().replaceAll('-', '')
+  const executableName = `DshProbeStart-${suffix}`
+  const bundle = join(root, `${executableName}.app`)
   mkdirSync(join(bundle, 'Contents', 'MacOS'), { recursive: true })
   writeFileSync(join(bundle, 'Contents', 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>DshProbeStart</string>
-<key>CFBundleIdentifier</key><string>local.dsh.probe-start</string>
+<key>CFBundleExecutable</key><string>${executableName}</string>
+<key>CFBundleIdentifier</key><string>local.dsh.probe-start.${suffix}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 `)
-  const executable = join(bundle, 'Contents', 'MacOS', 'DshProbeStart')
+  const executable = join(bundle, 'Contents', 'MacOS', executableName)
   writeFileSync(executable, `#!/bin/sh
 printf '%s' "$DSH_HOME" > '${capturePath}'
 mkdir -p "$DSH_HOME/sessions"
@@ -179,6 +184,19 @@ printf '{}\\n' > "$DSH_HOME/sessions/app-write.json"
   chmodSync(executable, 0o755)
   return bundle
 }
+
+test('假 .app 每次使用唯一 bundle id 与路径，避免 LaunchServices 互相识别', (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dsk-desktop-probe-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const first = writeFakeApp(root, join(root, 'capture-a.txt'))
+  const second = writeFakeApp(root, join(root, 'capture-b.txt'))
+  const info = (app) => readFileSync(join(app, 'Contents', 'Info.plist'), 'utf8')
+
+  assert.notEqual(first, second)
+  assert.match(info(first), /local\.dsh\.probe-start\.[0-9a-f]{32}/)
+  assert.match(info(second), /local\.dsh\.probe-start\.[0-9a-f]{32}/)
+  assert.notEqual(info(first), info(second))
+})
 
 /**
  * 造一个 no-op 的 `npm`，让启动用例跳过真实客户端构建。
@@ -474,15 +492,16 @@ test('假 .app 启动：dev 写 dev 根，prod 写日常根，再跑 dev 日常�
   }
   const daily = seedDailyProfile(home)
   const capture = join(root, 'captured-home.txt')
-  const fakeApp = writeFakeApp(root, capture)
   const fakeBin = writeFakeNpm(root)
-  const env = {
-    DSH_DESKTOP_APP: fakeApp,
+  // 每次启动换一份唯一 .app：同一 bundle id 连开 dev/prod 时，LaunchServices
+  // 会把上一次实例判成仍在跑，`open --env` 就被拒绝（stderr 非空）。
+  const envForLaunch = () => ({
+    DSH_DESKTOP_APP: writeFakeApp(root, capture),
     PATH: `${fakeBin}:${process.env.PATH}`,
-  }
+  })
 
   // dev：应用拿到的必须是 dev 根，写进去的会话不能进日常根。
-  let result = runDesktop({ tree, home, env })
+  let result = runDesktop({ tree, home, env: envForLaunch() })
   assert.equal(result.status, 0, `desktop 失败:\n${result.stdout}\n${result.stderr}`)
   await waitForContent(capture, join(tree, '.dev', 'desktop-home'))
   await waitForPath(join(tree, '.dev', 'desktop-home', 'sessions', 'app-write.json'))
@@ -490,7 +509,7 @@ test('假 .app 启动：dev 写 dev 根，prod 写日常根，再跑 dev 日常�
 
   // prod：影子根不同，应用写日常 sessions（这是 prod 的预期）。
   rmSync(capture, { force: true })
-  result = runDesktop({ tree, home, env, args: ['--prod'] })
+  result = runDesktop({ tree, home, env: envForLaunch(), args: ['--prod'] })
   assert.equal(result.status, 0, `desktop:prod 失败:\n${result.stdout}\n${result.stderr}`)
   await waitForContent(capture, join(tree, '.dev', 'desktop-prod-home'))
   await waitForPath(join(daily, 'sessions', 'app-write.json'))
@@ -499,7 +518,7 @@ test('假 .app 启动：dev 写 dev 根，prod 写日常根，再跑 dev 日常�
 
   // prod 建过影子后跑 dev：仍写 dev 根，日常数据（含 prod 刚写的 app-write）不变。
   rmSync(capture, { force: true })
-  result = runDesktop({ tree, home, env })
+  result = runDesktop({ tree, home, env: envForLaunch() })
   assert.equal(result.status, 0, `desktop 失败:\n${result.stdout}\n${result.stderr}`)
   await waitForContent(capture, join(tree, '.dev', 'desktop-home'))
   await waitForPath(join(tree, '.dev', 'desktop-home', 'sessions', 'app-write.json'))
