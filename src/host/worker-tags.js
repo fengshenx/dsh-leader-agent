@@ -270,8 +270,9 @@ export function applyManualTags(tags, { add = [], remove = [] } = {}) {
   const next = current.filter((tag) => !removed.has(String(tag).toLowerCase()))
   for (const raw of Array.isArray(add) ? add : []) {
     // 用原始文本判 card#：sanitize 会把 FEFF 折成空格，card\uFEFF#42 会变成
-    // card #42 而绕过；NFKC 再去 Cf/零宽后仍以 card# 开头的都必须拒绝。
-    if (/^card#/i.test(cardNamespaceText(raw).trim())) throw new Error('card# 标签由关卡自动维护，不能手写')
+    // card #42 而绕过；NFKC 再去 Cf/零宽后把 card 与 # 之间的空白折叠，仍以
+    // card# 开头的一律拒绝。
+    if (/^card\s*#/i.test(cardNamespaceText(raw).trim())) throw new Error('card# 标签由关卡自动维护，不能手写')
     const tag = sanitizeTag(raw)
     if (tag === '') throw new Error('标签不能为空')
     if (charLength(tag) > MANUAL_TAG_MAX_CHARS) {

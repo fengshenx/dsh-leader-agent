@@ -72,6 +72,10 @@ test('applyManualTags：全角与零宽变体不能绕过 card# 门禁', () => {
     '\ncard#42:dev 假卡',
     '\u00a0card#42:dev 假卡',
     '\u3000card#42:dev 假卡',
+    'card #42',
+    'card\t#42',
+    'card\u00a0#42',
+    'card#42',
   ]) {
     assert.throws(() => applyManualTags([], { add: [tag] }), /card#/, tag)
   }
