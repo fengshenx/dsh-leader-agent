@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { cleanupTempDirs, makeTempDir } from './helpers/temp-dir.js'
 import { createWorkerRegistry } from '../src/host/worker-registry.js'
+import { formatCardTag } from '../src/host/worker-tags.js'
 
 after(cleanupTempDirs)
 
@@ -346,6 +347,21 @@ test('addCardTag：同身份替换标题，3 条上限，写标签 touch lastAct
   assert.deepEqual(fourth.tags, ['card#1:dev 新一', 'card#3:dev 三', 'card#4:dev 四'])
   assert.deepEqual(fourth.dropped, ['card#2:dev 二'])
   assert.equal(await registry.addCardTag('missing', 'card#1:dev 一'), undefined)
+})
+
+test('addCardTag：自动路径也拒绝超字节总量，不静默写入', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home })
+  await registry.register({
+    childId: 'child-1',
+    parentSessionId: 'parent-1',
+    name: '工',
+    tags: ['x'.repeat(30)],
+  })
+  const formatted = formatCardTag({ number: 1, slot: 'dev', title: '👨‍👩‍👧‍👦'.repeat(30) })
+  assert.equal(formatted.ok, true)
+  await assert.rejects(() => registry.addCardTag('child-1', formatted.tag), /超过 200 字形簇/)
+  assert.deepEqual((await registry.get('child-1')).tags, ['x'.repeat(30)])
 })
 
 test('updateTags：原子增删、拒绝 card#、越界报错', async () => {
