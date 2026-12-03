@@ -10,7 +10,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { normalizeHttpUrl } from '../../shared/card-links.js'
-import { formatCardTag } from '../worker-tags.js'
+import { byteLength, charLength, formatCardTag } from '../worker-tags.js'
 import {
   LIST_DEFAULT_LIMIT,
   LIST_MAX_LIMIT,
@@ -594,19 +594,23 @@ async function tagClosedCard({ card, slots, project, workers, isWorkerSession, l
       warnings.push(`worker ${sessionId} 不属于这张卡所在项目，未给它打工作标签。`)
       continue
     }
+    const label = record.name ?? sessionId
     const formatted = formatCardTag({ number: card.number, slot, title: card.title })
     if (formatted.ok === false) {
-      warnings.push(`worker ${sessionId} 的工作标签生成失败：${formatted.reason}`)
+      warnings.push(`worker ${label} 的工作标签生成失败：${formatted.reason}`)
       continue
     }
     try {
       const updated = await workers.addCardTag(sessionId, formatted.tag)
       if (Array.isArray(updated?.dropped) && updated.dropped.length > 0) {
-        warnings.push(`worker ${sessionId} 的旧 card 标签被挤掉：${updated.dropped.join('、')}`)
+        const tags = Array.isArray(updated.tags) ? updated.tags : []
+        const totalChars = tags.reduce((sum, tag) => sum + charLength(tag), 0)
+        const totalBytes = tags.reduce((sum, tag) => sum + byteLength(tag), 0)
+        warnings.push(`worker ${label} 的旧 card 标签被挤掉：${updated.dropped.join('、')}（当前 ${totalChars} 字形簇 / ${totalBytes} 字节）`)
       }
     } catch (error) {
-      warnings.push(`worker ${sessionId} 的工作标签写入失败：${error instanceof Error ? error.message : String(error)}`)
-      logger(`dsh-leader-agent: 关卡打标失败 ${sessionId}：${error instanceof Error ? error.message : String(error)}`)
+      warnings.push(`worker ${label} 的工作标签写入失败：${error instanceof Error ? error.message : String(error)}`)
+      logger(`dsh-leader-agent: 关卡打标失败 ${label}：${error instanceof Error ? error.message : String(error)}`)
     }
   }
   return warnings

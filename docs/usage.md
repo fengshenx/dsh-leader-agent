@@ -41,7 +41,7 @@ worker 已在跑时，`message_worker` 也能带 `model` / `effort`，与消息�
 
 ### worker 名册与标签
 
-`list_workers` 最多 50 条，按活跃排序，支持 `tag`/`tagPrefix`/`sessionId` 与 `sort=registered` + `cursor` 翻页。关卡自动写最近 3 张卡标签（`card#42:dev 登录页`，标题 30 字截断），`card#` 不能手写。新工作默认新建，直接续跑才唤醒；cold 超 24h 优先新建。
+`list_workers` ≤50 条，活跃序，支持 `tag`/`tagPrefix`/`sessionId` 与 `sort=registered` + `cursor` 翻页。关卡写≤3 张卡标签（预算不足更少；`card#42:dev 登录页`，标题 30 字截断），`card#` 不能手写。新工作默认新建，续跑才唤醒；cold 超 24h 优先新建。
 
 ## 看 worker 在做什么
 

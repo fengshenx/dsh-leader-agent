@@ -67,8 +67,22 @@ test('applyManualTags：全角与零宽变体不能绕过 card# 门禁', () => {
     'card\u200b#42:dev 假卡',
     'card\ufeff#42:dev 假卡',
     'card\u2060#42:dev 假卡',
+    '  card#42:dev 假卡',
+    '\tcard#42:dev 假卡',
+    '\ncard#42:dev 假卡',
+    '\u00a0card#42:dev 假卡',
+    '\u3000card#42:dev 假卡',
   ]) {
     assert.throws(() => applyManualTags([], { add: [tag] }), /card#/, tag)
+  }
+})
+
+test('applyManualTags：合法 ZWJ 标签写入后逐字节等于原文', () => {
+  const tags = ['क्‍ष', 'ب‍ب', '👨‍👩‍👧‍👦']
+  const written = applyManualTags([], { add: tags }).tags
+  assert.equal(written.length, tags.length)
+  for (let index = 0; index < tags.length; index += 1) {
+    assert.equal(Buffer.from(written[index]).equals(Buffer.from(tags[index])), true, `第 ${index + 1} 条 ZWJ 被改动`)
   }
 })
 

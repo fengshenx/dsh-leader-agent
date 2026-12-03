@@ -1733,7 +1733,7 @@ test('关卡给本项目的 worker 打 card# 标签，用最终标题', async ()
 test('关卡 tagClosedCard 写入超字节预算时 warning 且保留原标签', async () => {
   const family = '👨‍👩‍👧‍👦'
   const original = ['x'.repeat(30)]
-  const record = { childId: 'worker-1', parentSessionId: 'session-1', tags: [...original] }
+  const record = { childId: 'worker-1', parentSessionId: 'session-1', name: '测试工', tags: [...original] }
   const workers = {
     async get(sessionId) {
       return sessionId === 'worker-1' ? record : undefined
@@ -1761,7 +1761,7 @@ test('关卡 tagClosedCard 写入超字节预算时 warning 且保留原标签',
       title: family.repeat(30),
       status: 'done',
     }, exec)
-    assert.ok(updated.warnings.some((line) => line.includes('工作标签写入失败') && line.includes('字节')))
+    assert.ok(updated.warnings.some((line) => line.includes('测试工') && line.includes('工作标签写入失败') && line.includes('65 字形簇 / 619 字节')))
     assert.deepEqual(record.tags, original)
   } finally {
     await rm(home, { recursive: true, force: true })
@@ -1821,7 +1821,7 @@ test('关卡打标失败只给 warning，不阻断关卡', async () => {
 })
 
 test('关卡打标：无项目 leader、无派工记录、旧标签被挤掉都只给 warning', async () => {
-  const records = new Map([['worker-1', { childId: 'worker-1', parentSessionId: 'session-1' }]])
+  const records = new Map([['worker-1', { childId: 'worker-1', parentSessionId: 'session-1', name: '测试工' }]])
   const calls = []
   let dropped = false
   const workers = {
@@ -1830,7 +1830,7 @@ test('关卡打标：无项目 leader、无派工记录、旧标签被挤掉都�
     },
     async addCardTag(sessionId, tag) {
       calls.push({ sessionId, tag })
-      if (dropped) return { tags: [], dropped: ['card#0:dev 旧卡'] }
+      if (dropped) return { tags: [tag], dropped: ['card#0:dev 旧卡'] }
       return { tags: [tag], dropped: [] }
     },
   }
@@ -1854,7 +1854,7 @@ test('关卡打标：无项目 leader、无派工记录、旧标签被挤掉都�
       slots: { dev: { sessionId: 'worker-1' } },
     }, exec)).card
     const result2 = await tools.update_card.execute({ id: second.id, status: 'done' }, exec)
-    assert.ok(result2.warnings.some((warning) => warning.includes('旧 card 标签被挤掉')))
+    assert.ok(result2.warnings.some((warning) => warning.includes('测试工') && warning.includes('旧 card 标签被挤掉') && warning.includes('字形簇 /') && warning.includes('字节')))
   } finally {
     await rm(home, { recursive: true, force: true })
   }
