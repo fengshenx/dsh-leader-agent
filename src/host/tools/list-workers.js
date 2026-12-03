@@ -88,17 +88,16 @@ function renderWorker(worker, { fullTags = false } = {}) {
 /**
  * 把名册渲染成给模型看的文本。
  *
- * 截断时必须把 `nextCursor` 同步回 roster：直接调 `listWorkers` 再把结果交给
- * 本函数的代码，若继续用整页 limit 的游标，会跳过被 12k 截掉的中间记录。
+ * 返回值带实际渲染条数与截断后的 `nextCursor`；调用方自己组装，renderer 不再
+ * 改写传入的 roster（共享/冻结对象也安全）。
  *
  * @param {object} roster - 名册
  * @param {{ workers: object[], total?: number, archivedKnown: boolean, nextCursor?: string, cursorFor?: (shown: number) => string | undefined, includeRetired?: boolean, sort?: string }} roster.data - 字段
  * @param {object} [options] - 选项
  * @param {boolean} [options.fullTags] - 是否显示全部标签
- * @param {(shown: number) => void} [options.onShown] - 实际渲染条数回调
- * @returns {string} 文本
+ * @returns {{ text: string, shown: number, nextCursor: string | undefined }} 文本、实际条数与下一页游标
  */
-export function renderWorkerList(roster, { fullTags = false, onShown } = {}) {
+export function renderWorkerList(roster, { fullTags = false } = {}) {
   const {
     workers,
     total = workers.length,
@@ -109,7 +108,7 @@ export function renderWorkerList(roster, { fullTags = false, onShown } = {}) {
     sort = 'recent',
   } = roster
   if (workers.length === 0) {
-    return '本项目目前没有可用的 worker（未归档）。用 spawn_worker 派第一个工，或确认它们是否已经被归档。'
+    return { text: '本项目目前没有可用的 worker（未归档）。用 spawn_worker 派第一个工，或确认它们是否已经被归档。', shown: 0, nextCursor: undefined }
   }
   const order = sort === 'registered' ? '按登记顺序' : '最近活跃在前'
   const scope = includeRetired ? '含退休记录' : '未归档'
@@ -129,8 +128,7 @@ export function renderWorkerList(roster, { fullTags = false, onShown } = {}) {
   const blocks = workers.map((worker) => renderWorker(worker, { fullTags }))
   const full = [headerFor(workers.length), ...blocks, ...tailFor(workers.length)].join('\n')
   if (full.length <= OUTPUT_LIMIT) {
-    onShown?.(workers.length)
-    return full
+    return { text: full, shown: workers.length, nextCursor }
   }
   const marker = truncationMarker(full.length, '；用 tag 过滤或 nextCursor 聚焦更少的 worker')
   // 尾部先占位；超限时从最久未用的条目整块丢，不切半条。至少留一条：单条
@@ -148,13 +146,10 @@ export function renderWorkerList(roster, { fullTags = false, onShown } = {}) {
     const block = clipText(blocks[0], Math.max(0, budget), '；单条 worker 过长，已截断——用 sessionId 单查')
     text = [prefix, block, tail].join('\n')
   }
-  if (shown < workers.length && roster !== null && typeof roster === 'object') {
-    const cursor = typeof cursorFor === 'function' ? cursorFor(shown) : undefined
-    if (cursor === undefined) delete roster.nextCursor
-    else roster.nextCursor = cursor
-  }
-  onShown?.(shown)
-  return text
+  const resolvedNext = shown < workers.length
+    ? (typeof cursorFor === 'function' ? cursorFor(shown) : nextCursor)
+    : nextCursor
+  return { text, shown, nextCursor: resolvedNext }
 }
 
 /**
@@ -238,7 +233,7 @@ export function createListWorkersTool({ dispatcher }) {
         ...args?.includeRetired === undefined ? {} : { includeRetired: args.includeRetired === true },
         sort,
       })
-      return renderWorkerList(result, { fullTags: args?.sessionId !== undefined })
+      return renderWorkerList(result, { fullTags: args?.sessionId !== undefined }).text
     },
   }
 }

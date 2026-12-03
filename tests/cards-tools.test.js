@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createCardStore } from '../src/host/cards/store.js'
 import { createBundleTools } from '../src/host/index.js'
 import { SPEC_PAGE_CHARS } from '../src/host/cards/card-list-view.js'
+import { applyCardTag } from '../src/host/worker-tags.js'
 import {
   createCreateCardTool,
   createUpdateCardTool,
@@ -1724,6 +1725,44 @@ test('关卡给本项目的 worker 打 card# 标签，用最终标题', async ()
     }, exec)
     assert.deepEqual(calls, [{ sessionId: 'worker-1', tag: 'card#1:dev 实现登录页' }])
     assert.equal(result.warnings, undefined)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('关卡 tagClosedCard 写入超字节预算时 warning 且保留原标签', async () => {
+  const family = '👨‍👩‍👧‍👦'
+  const original = ['x'.repeat(30)]
+  const record = { childId: 'worker-1', parentSessionId: 'session-1', tags: [...original] }
+  const workers = {
+    async get(sessionId) {
+      return sessionId === 'worker-1' ? record : undefined
+    },
+    async addCardTag(sessionId, tag) {
+      const result = applyCardTag(record.tags, tag)
+      record.tags = result.tags
+      return result
+    },
+  }
+  const project = { id: 'project-a', leaderSessionId: 'session-1', retiredLeaderSessionIds: [] }
+  const { home, tools } = await createTools(
+    async () => project,
+    () => true,
+    { isWorkerSession: (id) => id === 'worker-1', workers },
+  )
+  try {
+    const created = (await tools.create_card.execute({
+      title: '任务',
+      projectId: 'project-a',
+      slots: { dev: { sessionId: 'worker-1' } },
+    }, exec)).card
+    const updated = await tools.update_card.execute({
+      id: created.id,
+      title: family.repeat(30),
+      status: 'done',
+    }, exec)
+    assert.ok(updated.warnings.some((line) => line.includes('工作标签写入失败') && line.includes('字节')))
+    assert.deepEqual(record.tags, original)
   } finally {
     await rm(home, { recursive: true, force: true })
   }

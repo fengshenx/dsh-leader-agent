@@ -5702,17 +5702,15 @@ test('listWorkers 截断时 cursor 按实际渲染条数回退，不跳过中间
     })
     const parent = createParent('parent-1', fixture.delivered)
     const page = await dispatcher.listWorkers({ parent, limit: 50, sort: 'recent' })
-    let shown = 0
-    const text = renderWorkerList(page, { fullTags: true, onShown: (count) => { shown = count } })
+    const rosterPage = renderWorkerList(page, { fullTags: true })
+    const text = rosterPage.text
     const rendered = text.split('\n').filter((line) => line.startsWith('- worker「'))
     assert.ok(rendered.length > 0 && rendered.length < page.workers.length, `本页应被 12k 截断，实际 ${rendered.length}`)
-    // 旧 renderer 没有 onShown，用实际行数继续验证下一边界；修好后两者一致。
-    const shownCount = shown === 0 ? rendered.length : shown
-    assert.equal(shownCount, rendered.length)
+    assert.equal(rosterPage.shown, rendered.length)
     const last = rendered.at(-1).match(/会话 (worker-\d+)/)?.[1]
     assert.equal(typeof last, 'string')
-    const cursor = typeof page.cursorFor === 'function' ? page.cursorFor(shownCount) : page.nextCursor
-    assert.equal(page.nextCursor, cursor, 'result.nextCursor 必须与截断后的 cursorFor(shown) 一致')
+    const cursor = typeof page.cursorFor === 'function' ? page.cursorFor(rosterPage.shown) : page.nextCursor
+    assert.equal(rosterPage.nextCursor, cursor, 'renderer 返回的 nextCursor 必须与 cursorFor(shown) 一致')
     const next = await dispatcher.listWorkers({ parent, limit: 50, sort: 'recent', cursor })
     assert.equal(typeof cursor, 'string')
     const lastNumber = Number(last.slice('worker-'.length))
@@ -5722,31 +5720,49 @@ test('listWorkers 截断时 cursor 按实际渲染条数回退，不跳过中间
   }
 })
 
-test('renderWorkerList：单条 worker 自身超过 12k 时仍渲染一条并注明截断', () => {
-  const cards = Array.from({ length: 500 }, (_, index) => ({
-    number: index + 1,
-    title: 'y'.repeat(200),
-    slot: 'dev',
-    cardId: `card-${index}`,
-  }))
-  const text = renderWorkerList({
-    workers: [{
-      sessionId: 'worker-huge',
-      name: 'dev',
-      model: 'mock',
-      running: false,
-      tags: [],
-      cards,
+test('单条 worker 自身超过 12k 时 shown=1，nextCursor 指向第二条', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  try {
+    const workers = createWorkerRegistry({ home })
+    await workers.register({
+      childId: 'worker-huge',
+      parentSessionId: 'parent-1',
+      name: '巨大工',
+      lastUsedAt: 2,
+      lastActiveAt: 2,
+    })
+    await workers.register({
+      childId: 'worker-next',
+      parentSessionId: 'parent-1',
+      name: '下一条',
       lastUsedAt: 1,
       lastActiveAt: 1,
-      cold: false,
-    }],
-    total: 1,
-    archivedKnown: true,
-  })
-  assert.ok(text.length <= 12_000, `输出仍应受 12k 上限约束，实际 ${text.length}`)
-  assert.match(text, /^- worker「/m)
-  assert.match(text, /单条 worker 过长/)
+    })
+    const cards = Array.from({ length: 500 }, (_, index) => ({
+      number: index + 1,
+      title: 'y'.repeat(200),
+      slot: 'dev',
+      cardId: `card-${index}`,
+      status: 'active',
+    }))
+    const dispatcher = makeDispatcher({
+      ctx: fixture.ctx,
+      store: createNotificationStore({ home }),
+      workers,
+      listCardBindings: async () => cards,
+    })
+    const parent = createParent('parent-1', fixture.delivered)
+    const page = await dispatcher.listWorkers({ parent, limit: 2, sort: 'recent' })
+    const rendered = renderWorkerList(page)
+    assert.ok(rendered.text.length <= 12_000)
+    assert.match(rendered.text, /单条 worker 过长/)
+    assert.equal(rendered.shown, 1)
+    assert.equal(typeof rendered.nextCursor, 'string')
+    const next = await dispatcher.listWorkers({ parent, limit: 2, sort: 'recent', cursor: rendered.nextCursor })
+    assert.equal(next.workers[0].sessionId, 'worker-next')
+  } finally {
+  }
 })
 
 test('listWorkers 60 条 / limit 15 完整翻 4 页无重无漏', async () => {

@@ -27,15 +27,19 @@ function worker(overrides = {}) {
   }
 }
 
+function renderText(roster, options) {
+  return renderWorkerList(roster, options).text
+}
+
 test('renderWorkerList：没有 worker 时说明这是空名册', () => {
   assert.equal(
-    renderWorkerList({ workers: [], archivedKnown: true }),
+    renderText({ workers: [], archivedKnown: true }),
     '本项目目前没有可用的 worker（未归档）。用 spawn_worker 派第一个工，或确认它们是否已经被归档。',
   )
 })
 
 test('renderWorkerList：紧凑单行给出模型、状态、活跃、标签与挂卡', () => {
-  const text = renderWorkerList({
+  const text = renderText({
     workers: [
       worker({
         name: 'dev-login',
@@ -61,7 +65,7 @@ test('renderWorkerList：紧凑单行给出模型、状态、活跃、标签与�
 })
 
 test('renderWorkerList：非 fullTags 时显示最近一条 card 标签，而不是最后一个手写标签', () => {
-  const text = renderWorkerList({
+  const text = renderText({
     workers: [worker({ tags: ['card#42:dev 实现登录页', 'auth'] })],
     archivedKnown: true,
   })
@@ -70,13 +74,13 @@ test('renderWorkerList：非 fullTags 时显示最近一条 card 标签，而不
 })
 
 test('renderWorkerList：includeRetired 时表头写含退休记录', () => {
-  const text = renderWorkerList({ workers: [worker()], archivedKnown: true, includeRetired: true })
+  const text = renderText({ workers: [worker()], archivedKnown: true, includeRetired: true })
   assert.match(text, /含退休记录/)
   assert.doesNotMatch(text, /未归档/)
 })
 
 test('renderWorkerList：sessionId 单查时 fullTags 显示全部标签', () => {
-  const text = renderWorkerList({
+  const text = renderText({
     workers: [worker({ tags: ['auth', 'video', 'card#42:dev 实现登录页'] })],
     archivedKnown: true,
   }, { fullTags: true })
@@ -85,7 +89,7 @@ test('renderWorkerList：sessionId 单查时 fullTags 显示全部标签', () =>
 })
 
 test('renderWorkerList：冷 worker 标（冷），模型未记录明说', () => {
-  const text = renderWorkerList({
+  const text = renderText({
     workers: [worker({ model: undefined, modelSource: undefined, cold: true })],
     archivedKnown: true,
   })
@@ -94,16 +98,16 @@ test('renderWorkerList：冷 worker 标（冷），模型未记录明说', () =>
 })
 
 test('renderWorkerList：读不到归档集合并列仍给提示', () => {
-  const text = renderWorkerList({ workers: [worker()], archivedKnown: false })
+  const text = renderText({ workers: [worker()], archivedKnown: false })
   assert.match(text, /当前组合读不到归档集合，列表可能包含已归档会话/)
   assert.doesNotMatch(
-    renderWorkerList({ workers: [], archivedKnown: false }),
+    renderText({ workers: [], archivedKnown: false }),
     /归档集合/,
   )
 })
 
 test('renderWorkerList：注明「在跑」只统计 leader 派出的轮次', () => {
-  const text = renderWorkerList({ workers: [worker()], archivedKnown: true })
+  const text = renderText({ workers: [worker()], archivedKnown: true })
   assert.match(text, /「在跑」只统计你派出的轮次/)
 })
 
@@ -120,9 +124,8 @@ test('renderWorkerList：超限时整块丢 worker，尾部提示不被切掉', 
     })),
   })
   const workers = Array.from({ length: 50 }, (_, index) => stress(index))
-  let shown = 0
   const cursorCalls = []
-  const text = renderWorkerList({
+  const rendered = renderWorkerList({
     workers,
     total: 120,
     archivedKnown: false,
@@ -131,10 +134,12 @@ test('renderWorkerList：超限时整块丢 worker，尾部提示不被切掉', 
       cursorCalls.push(count)
       return `cursor-${count}`
     },
-  }, { onShown: (count) => { shown = count } })
+  })
+  const text = rendered.text
   const kept = text.split('\n').filter((line) => line.startsWith('- worker「')).length
-  assert.equal(shown, kept, 'onShown 必须回传实际渲染条数')
+  assert.equal(rendered.shown, kept, 'shown 必须回传实际渲染条数')
   assert.equal(cursorCalls.at(-1), kept, '截断后的游标必须按实际渲染条数回退')
+  assert.equal(rendered.nextCursor, `cursor-${kept}`)
   assert.ok(text.length <= 12_000, `输出应受整表上限约束，实际 ${text.length}`)
   assert.ok(kept > 0 && kept < workers.length, `应整块丢到部分 worker，实际保留 ${kept}`)
   assert.match(text, new RegExp(`还有 ${120 - kept} 个未列出；用 nextCursor 继续`))
@@ -143,14 +148,14 @@ test('renderWorkerList：超限时整块丢 worker，尾部提示不被切掉', 
 })
 
 test('renderWorkerList：超过 total 时提示 more，并区分 nextCursor/tag', () => {
-  const withoutCursor = renderWorkerList({ workers: [worker()], total: 2, archivedKnown: true })
+  const withoutCursor = renderText({ workers: [worker()], total: 2, archivedKnown: true })
   assert.match(withoutCursor, /还有 1 个未列出；用 tag 过滤/)
-  const withCursor = renderWorkerList({ workers: [worker()], total: 2, archivedKnown: true, nextCursor: 'abc' })
+  const withCursor = renderText({ workers: [worker()], total: 2, archivedKnown: true, nextCursor: 'abc' })
   assert.match(withCursor, /还有 1 个未列出；用 nextCursor 继续：`abc`/)
 })
 
 test('renderWorkerList：sort=registered 时表头写按登记顺序', () => {
-  const text = renderWorkerList({ workers: [worker()], archivedKnown: true, sort: 'registered' })
+  const text = renderText({ workers: [worker()], archivedKnown: true, sort: 'registered' })
   assert.match(text, /按登记顺序/)
 })
 
@@ -229,7 +234,7 @@ test('createBundleTools 注册 list_workers 并透传派工器', async () => {
 })
 
 test('renderWorkerList：模型来源覆盖 leader 与 live', () => {
-  const text = renderWorkerList({
+  const text = renderText({
     workers: [
       worker({ sessionId: 'w-leader', modelSource: 'leader' }),
       worker({ sessionId: 'w-live', modelSource: 'live' }),
@@ -241,7 +246,7 @@ test('renderWorkerList：模型来源覆盖 leader 与 live', () => {
 })
 
 test('renderWorkerList：未知模型来源不编', () => {
-  const text = renderWorkerList({
+  const text = renderText({
     workers: [worker({ modelSource: 'unknown' })],
     archivedKnown: true,
   })

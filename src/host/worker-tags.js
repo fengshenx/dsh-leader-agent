@@ -60,9 +60,14 @@ const GRAPHEME_SEGMENTER = typeof Intl !== 'undefined'
  * @param {string} text - 文本
  * @returns {number} 字形簇数（缺 Segmenter 时为码点数）
  */
+function graphemesOf(text) {
+  return GRAPHEME_SEGMENTER === undefined
+    ? [...text]
+    : Array.from(GRAPHEME_SEGMENTER.segment(text), (part) => part.segment)
+}
+
 export function charLength(text) {
-  if (GRAPHEME_SEGMENTER === undefined) return [...text].length
-  return Array.from(GRAPHEME_SEGMENTER.segment(text), () => 1).length
+  return graphemesOf(text).length
 }
 
 /**
@@ -87,11 +92,32 @@ export function byteLength(text) {
  */
 export function truncateChars(text, max) {
   if (max <= 0) return ''
-  const segments = GRAPHEME_SEGMENTER === undefined
-    ? [...text]
-    : Array.from(GRAPHEME_SEGMENTER.segment(text), (part) => part.segment)
+  const segments = graphemesOf(text)
   if (segments.length <= max) return text
   return `${segments.slice(0, max).join('')}…`
+}
+
+/**
+ * 在「字形簇 + UTF-8 字节」两个上限内裁标题。
+ *
+ * 单条 card 标签的字节上限是整个标签数组共享的 600；标题不能只看字形簇，
+ * 否则 30 个家庭 emoji 会生成 700+ 字节的单条标签。
+ *
+ * @param {string} text - 清洗后的标题
+ * @param {{ maxChars: number, maxBytes: number }} budget - 标题正文预算
+ * @returns {string} 不超过预算的标题（截断时补 `…`）
+ */
+function fitTitle(text, { maxChars, maxBytes }) {
+  if (charLength(text) <= maxChars && byteLength(text) <= maxBytes) return text
+  const suffix = '…'
+  const suffixBytes = byteLength(suffix)
+  let out = ''
+  for (const part of graphemesOf(text)) {
+    if (charLength(out + part) > maxChars) break
+    if (byteLength(out + part) + suffixBytes > maxBytes) break
+    out += part
+  }
+  return `${out}${suffix}`
 }
 
 /**
@@ -139,7 +165,12 @@ export function formatCardTag({ number, slot, title }) {
   }
   const clean = sanitizeTag(title)
   const budget = Math.min(TITLE_MAX_CHARS, CARD_TAG_MAX_CHARS - prefixLength - 2)
-  const text = budget > 0 ? truncateChars(clean, budget) : ''
+  const text = budget > 0
+    ? fitTitle(clean, {
+      maxChars: budget,
+      maxBytes: TAG_TOTAL_MAX_BYTES - byteLength(prefix) - 1,
+    })
+    : ''
   const tag = text === '' ? prefix : `${prefix} ${text}`
   // prefixLength + 1 + budget + … 已按字素簇计算，tag 不会超过 CARD_TAG_MAX_CHARS。
   return { ok: true, tag }
@@ -192,10 +223,21 @@ export function applyCardTag(tags, cardTag) {
   const next = (Array.isArray(tags) ? tags : []).filter((tag) => cardTagKey(tag) !== key)
   next.push(cardTag)
   const dropped = []
-  while (cardTags(next).length > CARD_TAG_MAX_COUNT) {
-    const oldest = cardTags(next)[0]
-    const index = next.indexOf(oldest)
-    next.splice(index, 1)
+  // 自动 card 标签也必须守手写路径同一套总量预算：单条在 formatCardTag 里按
+  // 字形簇 + 字节裁过，但三个 600 字节的单条仍可能超过整个数组的 600 字节。
+  // 先挤掉最老的 card 标签；只剩新标签仍超预算时拒绝写入，由关卡路径转 warning。
+  while (true) {
+    const cards = cardTags(next)
+    const totalChars = next.reduce((sum, tag) => sum + charLength(tag), 0)
+    const totalBytes = next.reduce((sum, tag) => sum + byteLength(tag), 0)
+    if (cards.length <= CARD_TAG_MAX_COUNT
+      && totalChars <= TAG_TOTAL_MAX_CHARS
+      && totalBytes <= TAG_TOTAL_MAX_BYTES) break
+    const oldest = cards[0]
+    if (oldest === undefined || (oldest === cardTag && cards.length === 1)) {
+      throw new Error(`card 标签写入后总量 ${totalChars} 字形簇 / ${totalBytes} 字节，超过 ${TAG_TOTAL_MAX_CHARS} 字形簇 / ${TAG_TOTAL_MAX_BYTES} 字节预算`)
+    }
+    next.splice(next.indexOf(oldest), 1)
     dropped.push(oldest)
   }
   return { tags: next, dropped }
@@ -215,7 +257,7 @@ export function applyCardTag(tags, cardTag) {
 function cardNamespaceText(tag) {
   // 全角字母/＃与零宽字符不是合法命名空间分隔，但 NFKC + 去零宽后能还原成 card#；
   // 校验用归一化文本，落盘仍保留 leader 原本写的标签。
-  return tag.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
+  return tag.normalize('NFKC').replace(/\p{Cf}/gu, '')
 }
 
 export function applyManualTags(tags, { add = [], remove = [] } = {}) {
@@ -227,9 +269,11 @@ export function applyManualTags(tags, { add = [], remove = [] } = {}) {
   )
   const next = current.filter((tag) => !removed.has(String(tag).toLowerCase()))
   for (const raw of Array.isArray(add) ? add : []) {
+    // 用原始文本判 card#：sanitize 会把 FEFF 折成空格，card\uFEFF#42 会变成
+    // card #42 而绕过；NFKC 再去 Cf/零宽后仍以 card# 开头的都必须拒绝。
+    if (/^card#/i.test(cardNamespaceText(raw))) throw new Error('card# 标签由关卡自动维护，不能手写')
     const tag = sanitizeTag(raw)
     if (tag === '') throw new Error('标签不能为空')
-    if (/^card#/i.test(cardNamespaceText(tag))) throw new Error('card# 标签由关卡自动维护，不能手写')
     if (charLength(tag) > MANUAL_TAG_MAX_CHARS) {
       throw new Error(`手写标签「${tag}」超过 ${MANUAL_TAG_MAX_CHARS} 字符`)
     }

@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
 import {
   CARD_TAG_MAX_CHARS,
+  TAG_TOTAL_MAX_BYTES,
   TAG_TOTAL_MAX_CHARS,
   applyCardTag,
   applyManualTags,
   asTags,
   cardTagKey,
   cardTags,
+  byteLength,
   charLength,
   formatCardTag,
   isCardTag,
@@ -58,9 +61,58 @@ test('formatCardTag：emoji 标题也满足 50 字形簇上限', () => {
 })
 
 test('applyManualTags：全角与零宽变体不能绕过 card# 门禁', () => {
-  for (const tag of ['card＃42:dev 假卡', 'ＣＡＲＤ＃42:dev 假卡', 'card\u200b#42:dev 假卡']) {
+  for (const tag of [
+    'card＃42:dev 假卡',
+    'ＣＡＲＤ＃42:dev 假卡',
+    'card\u200b#42:dev 假卡',
+    'card\ufeff#42:dev 假卡',
+    'card\u2060#42:dev 假卡',
+  ]) {
     assert.throws(() => applyManualTags([], { add: [tag] }), /card#/, tag)
   }
+})
+
+test('applyManualTags：合法 # 标签（含全角）仍允许并保留原文', () => {
+  const tags = ['release#3', 'ｒｅｌｅａｓｅ#3']
+  assert.deepEqual(applyManualTags([], { add: tags }).tags, tags)
+})
+
+test('formatCardTag：家庭 emoji 单条同时守 50 字形簇与 600 字节', () => {
+  const family = '👨‍👩‍👧‍👦'
+  const result = formatCardTag({ number: 1, slot: 'dev', title: family.repeat(30) })
+  assert.equal(result.ok, true)
+  assert.ok(charLength(result.tag) <= CARD_TAG_MAX_CHARS)
+  assert.ok(byteLength(result.tag) <= TAG_TOTAL_MAX_BYTES)
+})
+
+test('applyCardTag：三条家庭 emoji 标签总量不超 600 字节，旧标签被挤掉', () => {
+  const family = '👨‍👩‍👧‍👦'
+  let tags = []
+  const dropped = []
+  for (const number of [1, 2, 3]) {
+    const formatted = formatCardTag({ number, slot: 'dev', title: family.repeat(30) })
+    assert.equal(formatted.ok, true)
+    const result = applyCardTag(tags, formatted.tag)
+    tags = result.tags
+    dropped.push(...result.dropped)
+  }
+  const totalBytes = tags.reduce((sum, tag) => sum + byteLength(tag), 0)
+  assert.ok(totalBytes <= TAG_TOTAL_MAX_BYTES, `总量 ${totalBytes} 字节超过 ${TAG_TOTAL_MAX_BYTES}`)
+  assert.ok(dropped.length > 0, '应挤掉旧 card 标签以守住字节预算')
+})
+
+test('Segmenter 缺失时 charLength/truncateChars 一起回落到码点', () => {
+  const moduleUrl = new URL('../src/host/worker-tags.js', import.meta.url).href
+  const script = `
+    delete Intl.Segmenter
+    const m = await import(${JSON.stringify(moduleUrl)})
+    console.log(JSON.stringify({
+      family: m.charLength('👨‍👩‍👧‍👦'),
+      clipped: m.truncateChars('👨‍👩‍👧‍👦'.repeat(2), 1),
+    }))
+  `
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' })
+  assert.deepEqual(JSON.parse(output), { family: 7, clipped: '👨…' })
 })
 
 test('formatCardTag：常见 dev 槽位标题刚好 30 字符', () => {
