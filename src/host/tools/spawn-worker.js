@@ -76,7 +76,7 @@ export function createSpawnWorkerTool({ dispatcher }) {
   return {
     name: 'spawn_worker',
     description:
-      '创建一个 worker 会话并返回子会话 id，但 worker 不会立刻开工：用 message_worker 投递第一条消息时才开始跑。可选把卡片的某个槽位绑到它身上（cardId + slot），绑好后第一条消息的请求就带着角色槽位与卡片事实。可指定 worker 的模型与 effort；省略时按槽位在 SLOTS.md 里声明的默认模型，再回落到 leader 当前的模型。适合并行派多个工。',
+      '创建一个 worker 会话并返回子会话 id，但 worker 不会立刻开工：用 message_worker 投递第一条消息时才开始跑。可选把卡片的某个槽位绑到它身上（cardId + slot），绑好后第一条消息的请求就带着角色槽位与卡片事实。可指定 worker 的模型与 effort；省略时按槽位在 SLOTS.md 里声明的默认模型，再回落到 leader 当前的模型。可带出生标签（tags），与 tag_worker 同规则。适合并行派多个工。',
     parameters: {
       type: 'object',
       properties: {
@@ -100,9 +100,10 @@ export function createSpawnWorkerTool({ dispatcher }) {
           type: 'string',
           description: '可选：reasoning effort id（如 low / medium / high，以该模型的模型目录为准）。只给 effort 时套在最终模型上；省略时若换了模型就用模型默认 effort。',
         },
-        force: {
-          type: 'string',
-          description: '名册到顶（本项目未归档 worker 上限）时的逃逸理由：非空即强制新建，仅当返回的可复用候选都不适合时使用，理由进会话历史可审计。',
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：出生标签（自由词表，≤30 字符/条、手写合计 ≤50）。card# 命名空间由关卡自动维护，不能手写。',
         },
       },
       required: ['name'],
@@ -117,6 +118,7 @@ export function createSpawnWorkerTool({ dispatcher }) {
           model: { type: 'string' },
           effort: { type: 'string' },
           modelSource: { type: 'string' },
+          tags: { type: 'array', items: { type: 'string' } },
           permission: {
             type: 'object',
             properties: {
@@ -141,7 +143,7 @@ export function createSpawnWorkerTool({ dispatcher }) {
         required: ['childId', 'status'],
       },
       render(args, value) {
-        const result = /** @type {{ childId: string, name?: string, status: string, model?: string, effort?: string, modelSource?: string, permission?: object }} */ (value)
+        const result = /** @type {{ childId: string, name?: string, status: string, model?: string, effort?: string, modelSource?: string, tags?: string[], permission?: object }} */ (value)
         const permission = describePermission(result.permission)
         return [
           {
@@ -149,6 +151,7 @@ export function createSpawnWorkerTool({ dispatcher }) {
             text: [
               `已建 worker「${result.name ?? result.childId}」（子会话 ${result.childId}），尚未开工。用 message_worker 投递任务正文；worker 开工时自动获得挂卡事实、之后卡片变化会同步过来，不用在消息里抄 spec。`,
               ...result.model === undefined ? [] : [describeModel(result, args.slot)],
+              ...result.tags === undefined || result.tags.length === 0 ? [] : [`标签：${result.tags.join('、')}`],
               ...permission === undefined ? [] : [permission],
             ].join('\n'),
           },
@@ -156,7 +159,7 @@ export function createSpawnWorkerTool({ dispatcher }) {
       },
     },
     async execute(args, exec) {
-      const input = /** @type {{ name?: unknown, cardId?: unknown, slot?: unknown, model?: unknown, effort?: unknown, force?: unknown, initialMessage?: unknown }} */ (args)
+      const input = /** @type {{ name?: unknown, cardId?: unknown, slot?: unknown, model?: unknown, effort?: unknown, tags?: unknown, initialMessage?: unknown }} */ (args)
       // 入参 schema 在运行时不生效：名字缺了会被静默换成任务正文前几个字，
       // 侧栏标题与调用方以为的对不上。
       if (typeof input.name !== 'string' || input.name.trim() === '') {
@@ -186,9 +189,10 @@ export function createSpawnWorkerTool({ dispatcher }) {
       if (input.effort !== undefined && typeof input.effort !== 'string') {
         throw new Error('spawn_worker: effort 必须是字符串')
       }
-      // force 传非字符串会被当成没传，名册到顶时调用方以为已强制新建。
-      if (input.force !== undefined && typeof input.force !== 'string') {
-        throw new Error('spawn_worker: force 必须是字符串')
+      if (input.tags !== undefined) {
+        if (!Array.isArray(input.tags) || input.tags.some((tag) => typeof tag !== 'string')) {
+          throw new Error('spawn_worker: tags 必须是字符串数组')
+        }
       }
       const model = typeof input.model === 'string' && input.model.trim() !== '' ? input.model.trim() : undefined
       const effort = typeof input.effort === 'string' && input.effort.trim() !== '' ? input.effort.trim() : undefined
@@ -203,7 +207,7 @@ export function createSpawnWorkerTool({ dispatcher }) {
         ...input.slot === undefined ? {} : { slot: input.slot.trim() },
         ...model === undefined ? {} : { model },
         ...effort === undefined ? {} : { effort },
-        force: typeof input.force === 'string' && input.force.trim() !== '' ? input.force.trim() : undefined,
+        ...input.tags === undefined ? {} : { tags: input.tags },
         signal: exec.signal,
       })
       return {
@@ -213,6 +217,7 @@ export function createSpawnWorkerTool({ dispatcher }) {
         ...record.model === undefined ? {} : { model: record.model },
         ...record.effort === undefined ? {} : { effort: record.effort },
         ...record.modelSource === undefined ? {} : { modelSource: record.modelSource },
+        ...Array.isArray(record.tags) && record.tags.length > 0 ? { tags: record.tags } : {},
         ...record.permission === undefined ? {} : { permission: record.permission },
       }
     },

@@ -1,9 +1,9 @@
 /**
- * `list_workers` 工具：列本项目可用的 worker 会话，以及各自的模型、effort 与状态。
+ * `list_workers` 工具：列本项目可用的 worker 会话，以及模型、状态、标签与挂卡。
  *
- * 派工回执只在建会话那一刻报一次模型；事后想核对某个 worker 跑在什么 route
- * 上、还有哪些 worker 可以复用，模型侧原先没有任何入口（项目树只在前端）。
- * 这个工具把登记表与活 agent 的选择折成一张给 leader 读的名册。
+ * 输出是给 leader 读的**紧凑单行名册**：50 行要能塞进 12k 字符上限，所以不再
+ * 逐字段多行展开。每行只显示最近一条 card 标签 + `+N`；完整标签用
+ * `list_workers({ sessionId })` 查。
  *
  * 只读：不唤醒 worker、不产生模型调用，也不改任何落盘状态。
  *
@@ -14,12 +14,13 @@ import { clipText, truncationMarker } from '../../shared/truncate.js'
 
 /** 默认列出多少个 worker：覆盖常见项目，又不至于把名册撑满 leader 上下文。 */
 const DEFAULT_LIMIT = 20
-/** `limit` 上限：再大就不再是「一张可读的名册」。 */
-const MAX_LIMIT = 100
+/** `limit` 上限：输出上限，不是生命周期上限。 */
+const MAX_LIMIT = 50
 /** 名字与卡标题是 leader 自造输入（只校验非空），渲染时按上限截断。 */
 const NAME_LIMIT = 80
-const CARD_TITLE_LIMIT = 120
-/** 整张名册的硬上限：limit 调大或名字/标题都超长时，也不让输出挤掉 leader 的工作记忆。 */
+const CARD_TITLE_LIMIT = 80
+const TAG_LIMIT = 160
+/** 整张名册的硬上限：50 行紧凑单行 + 尾部提示要能塞进去。 */
 const OUTPUT_LIMIT = 12_000
 /** 「在跑」口径是固定尾部提示：整块丢 worker 条目时不能被切掉。 */
 const RUNNING_NOTE = '（「在跑」只统计你派出的轮次；人下钻跟 worker 聊的那一轮不算，别据此判断能否立刻续聊。）'
@@ -39,61 +40,78 @@ function describeSource(source) {
 }
 
 /**
- * 渲染一个 worker。
- *
- * 模型未记录是合法状态（登记表早于模型选择功能，或登记落盘失败），要明说而
- * 不是省略整行——否则 leader 会以为这个 worker 没有模型。
+ * 渲染一个 worker 的紧凑单行。
  *
  * @param {object} worker - 名册条目
- * @returns {string} 多行文本
+ * @param {object} [options] - 选项
+ * @param {boolean} [options.fullTags] - 是否显示全部标签（按 sessionId 单查时）
+ * @returns {string} 一行文本
  */
-function renderWorker(worker) {
+function renderWorker(worker, { fullTags = false } = {}) {
   const name = clipText(worker.name, NAME_LIMIT, '；名字在派工时设置')
-  const lines = [`- worker「${name}」 会话 ${worker.sessionId}`]
-  if (worker.model === undefined) {
-    lines.push('  模型：（未记录；可能是旧版派工或登记失败）')
-  } else {
-    const effort = worker.effort === undefined ? '' : `，effort ${worker.effort}`
-    const source = describeSource(worker.modelSource)
-    lines.push(`  模型：${worker.model}${effort}${source === undefined ? '' : `（来自${source}）`}`)
-  }
-  const running = worker.running === true
+  const parts = [`- worker「${name}」 会话 ${worker.sessionId}`]
+  const model = worker.model === undefined
+    ? '模型：（未记录）'
+    : `模型 ${worker.model}${worker.effort === undefined ? '' : `（effort ${worker.effort}）`}${
+      (() => {
+        const source = describeSource(worker.modelSource)
+        return source === undefined ? '' : `（来自${source}）`
+      })()
+    }`
+  parts.push(model)
+  const status = worker.running === true
     ? `在跑${typeof worker.runningSince === 'number' ? `（自 ${new Date(worker.runningSince).toISOString()} 起）` : ''}`
     : '空闲'
-  lines.push(`  状态：${running}；最后使用 ${new Date(worker.lastUsedAt).toISOString()}`)
+  parts.push(`状态 ${status}${worker.cold === true ? '（冷）' : ''}`)
+  const active = typeof worker.lastActiveAt === 'number'
+    ? new Date(worker.lastActiveAt).toISOString()
+    : '未知'
+  const used = typeof worker.lastUsedAt === 'number'
+    ? new Date(worker.lastUsedAt).toISOString()
+    : '未知'
+  parts.push(active === used ? `活跃 ${active}` : `活跃 ${active}；最后使用 ${used}`)
+  const tags = Array.isArray(worker.tags) ? worker.tags : []
+  if (tags.length > 0) {
+    const shown = fullTags ? tags : [tags.at(-1)]
+    const suffix = fullTags || shown.length === tags.length ? '' : ` +${tags.length - shown.length}`
+    parts.push(`标签 ${clipText(shown.join('、'), TAG_LIMIT, '；完整标签用 sessionId 查')}${suffix}`)
+  }
   if (worker.cards.length > 0) {
-    lines.push(`  挂卡：${worker.cards.map((card) => (
-      `#${card.number} ${clipText(card.title, CARD_TITLE_LIMIT, '；完整标题请查卡')}（槽位 ${card.slot}，cardId: ${card.cardId}）`
+    parts.push(`挂卡 ${worker.cards.map((card) => (
+      `#${card.number} ${clipText(card.title, CARD_TITLE_LIMIT, '；完整标题请查卡')}（${card.slot}）`
     )).join('、')}`)
   }
-  return lines.join('\n')
+  return parts.join(' | ')
 }
 
 /**
  * 把名册渲染成给模型看的文本。
  *
- * @param {{ workers: object[], total?: number, archivedKnown: boolean }} roster - 名册
+ * @param {{ workers: object[], total?: number, archivedKnown: boolean, nextCursor?: string, sort?: string }} roster - 名册
+ * @param {object} [options] - 选项
+ * @param {boolean} [options.fullTags] - 是否显示全部标签
  * @returns {string} 文本
  */
-export function renderWorkerList({ workers, total = workers.length, archivedKnown }) {
+export function renderWorkerList({ workers, total = workers.length, archivedKnown, nextCursor, sort = 'recent' }, { fullTags = false } = {}) {
   if (workers.length === 0) {
     return '本项目目前没有可用的 worker（未归档）。用 spawn_worker 派第一个工，或确认它们是否已经被归档。'
   }
+  const order = sort === 'registered' ? '按登记顺序' : '最近活跃在前'
   const headerFor = (shown) => total > shown
-    ? `本项目可用的 worker 共 ${total} 个（未归档，最近使用在前），这里列出最近使用的 ${shown} 个：`
-    : `本项目可用的 worker 共 ${total} 个（未归档，最近使用在前）：`
+    ? `本项目可用的 worker 共 ${total} 个（未归档，${order}），这里列出 ${shown} 个：`
+    : `本项目可用的 worker 共 ${total} 个（未归档，${order}）：`
   const tailFor = (shown) => [
     total > shown
-      ? `（还有 ${total - shown} 个更久未用的 worker 未列出；需要时用更大的 limit。）`
+      ? `（还有 ${total - shown} 个未列出；${nextCursor === undefined ? '用 tag 过滤' : '用 nextCursor 继续'}。）`
       : undefined,
     archivedKnown ? undefined : '（当前组合读不到归档集合，列表可能包含已归档会话）',
     RUNNING_NOTE,
   ].filter((line) => line !== undefined)
-  const blocks = workers.map(renderWorker)
+  const blocks = workers.map((worker) => renderWorker(worker, { fullTags }))
   const full = [headerFor(workers.length), ...blocks, ...tailFor(workers.length)].join('\n')
   if (full.length <= OUTPUT_LIMIT) return full
-  const marker = truncationMarker(full.length, '；用更小的 limit 聚焦最近使用的 worker')
-  // 尾部三句先占位；超限时从最久未用的条目整块丢，不切半条。
+  const marker = truncationMarker(full.length, '；用 tag 过滤或 nextCursor 聚焦更少的 worker')
+  // 尾部先占位；超限时从最久未用的条目整块丢，不切半条。
   let shown = workers.length
   let text = full
   while (text.length > OUTPUT_LIMIT && shown > 0) {
@@ -114,7 +132,7 @@ export function createListWorkersTool({ dispatcher }) {
   return {
     name: 'list_workers',
     description:
-      '列出本项目里由你派出的、未归档的 worker 会话：会话 id、名字、当前模型与 effort、运行状态与挂着的卡。用来核对某个 worker 跑在哪个模型上、盘点可复用的 worker，或决定续聊还是新派工。只读，不唤醒 worker、不产生模型调用。「在跑」只统计你派出的轮次，人下钻聊的那一轮不算。',
+      '列出本项目里由你派出的 worker 会话：会话 id、名字、当前模型与 effort、运行状态、最后活跃、标签与挂着的卡。按最近活跃排序；可用 tag/tagPrefix 过滤，sessionId 单查完整标签，sort=registered + cursor 稳定翻页。只读，不唤醒 worker、不产生模型调用。「在跑」只统计你派出的轮次，人下钻聊的那一轮不算。',
     parameters: {
       type: 'object',
       properties: {
@@ -122,7 +140,32 @@ export function createListWorkersTool({ dispatcher }) {
           type: 'integer',
           minimum: 1,
           maximum: MAX_LIMIT,
-          description: `最多列出多少个 worker（默认 ${DEFAULT_LIMIT}，按最近使用排序后截断）`,
+          description: `最多列出多少个 worker（默认 ${DEFAULT_LIMIT}，最大 ${MAX_LIMIT}）`,
+        },
+        tag: {
+          type: 'string',
+          description: '可选：精确匹配一个标签（大小写不敏感）。例如手写能力标签 video，或 ref 标签。',
+        },
+        tagPrefix: {
+          type: 'string',
+          description: '可选：按标签前缀匹配（大小写不敏感）。查某张卡的标签用 card#42:（带冒号，避免命中 card#420）。',
+        },
+        sessionId: {
+          type: 'string',
+          description: '可选：只列这一条，并显示完整标签（不受每行 +N 截断）。',
+        },
+        sort: {
+          type: 'string',
+          enum: ['recent', 'registered'],
+          description: '可选：recent（默认，按最后活跃降序）或 registered（按登记时间降序，配 cursor 翻页）。',
+        },
+        cursor: {
+          type: 'string',
+          description: '可选：上一页返回的 nextCursor；必须与 sort 一致。不要用 offset 模拟翻页。',
+        },
+        includeRetired: {
+          type: 'boolean',
+          description: '可选：是否包含退休记录（默认不列）。用 tag 找回退休 worker 时传 true。',
         },
       },
     },
@@ -140,7 +183,26 @@ export function createListWorkersTool({ dispatcher }) {
       if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
         throw new Error(`list_workers: limit 必须是 1–${MAX_LIMIT} 的整数`)
       }
-      return await renderWorkerList(await dispatcher.listWorkers({ parent, limit }))
+      for (const field of ['tag', 'tagPrefix', 'sessionId', 'cursor']) {
+        if (args?.[field] !== undefined && typeof args[field] !== 'string') {
+          throw new Error(`list_workers: ${field} 必须是字符串`)
+        }
+      }
+      const sort = args?.sort ?? 'recent'
+      if (sort !== 'recent' && sort !== 'registered') {
+        throw new Error('list_workers: sort 必须是 recent 或 registered')
+      }
+      const result = await dispatcher.listWorkers({
+        parent,
+        limit,
+        ...args?.tag === undefined ? {} : { tag: args.tag },
+        ...args?.tagPrefix === undefined ? {} : { tagPrefix: args.tagPrefix },
+        ...args?.sessionId === undefined ? {} : { sessionId: args.sessionId },
+        ...args?.cursor === undefined ? {} : { cursor: args.cursor },
+        ...args?.includeRetired === undefined ? {} : { includeRetired: args.includeRetired === true },
+        sort,
+      })
+      return renderWorkerList(result, { fullTags: args?.sessionId !== undefined })
     },
   }
 }

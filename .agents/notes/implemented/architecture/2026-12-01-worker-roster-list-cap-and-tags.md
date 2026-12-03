@@ -1,0 +1,54 @@
+# Agent Note: worker 名册：输出上限、工作标签与安全线
+
+Status: implemented
+
+## Problem
+
+worker 是常驻根会话，派工登记表按项目记录续聊与归属。原来的规则是每个项目未归档 worker 上限 50，到顶时 `spawn_worker` 拒绝并劝复用，传 `force` 可绕过。这与实际工作方式冲突：
+
+- 新工作一般该用干净上下文的新 worker，只有与已有工作相关时才唤醒旧 worker；软上限把“新建”当异常。
+- 工作单元与 worker 的关联在关卡时丢失：`卡 → slots → sessionId` 在卡标 done/archived 时清空，PR 合并后恰好查不到“谁做的”。
+- 没人想真的归档：归档会从项目树/官方列表摘掉会话，按最久未用自动归档还会淘汰下次想唤醒的 worker。
+
+同时，活性只记派工与回报，不记用户下钻；登记表 500 条上限按登记时间静默裁记录，可能裁掉挂着 active 卡的 worker。
+
+## Decision
+
+- **50 降级为 `list_workers` 的输出上限**：默认 20、最大 50；`spawn_worker` 不再按数量拦截，`force` 删除。worker 可以超过 50 个。
+- **登记表安全线**：`maxWorkers` 提到 5000，是全局安全裁剪目标，不是产品上限。裁剪由 dispatcher 计算 `protectedIds`（挂 active 卡 ∪ 有活 agent ∪ 有 open turn（含用户下钻） ∪ 有 `retiredAt`），只裁最久未活跃且不受保护的记录并打日志；全受保护时宁可不裁。
+- **标签是 leader 的字段**：登记表记录 `tags: string[]`。自动标签只保留最近 3 条工作记录，格式 `card#<卡号>:<槽位> <标题>`；标题正文按 `min(30, 50 - 前缀 - 2)` 截断并补 `…`，长槽位标题自动变短；前缀本身 >50 的极端卡号跳过并 warning。同身份按 `card#<n>:<slot>` 替换标题，不按整串比较。
+- **不做自动 `kind:` / `ref:`**：`kind` 是卡片属性，复制到 worker 会重复、会过期；PR/issue 用可读的 `PR#150`/`issue#7` 手写，或先按卡号查卡。领域检索依赖 `list_cards({ kind })`（依赖项，不在本实现里）。
+- **手写标签**：`spawn_worker({ tags })` 与 `tag_worker({ add, remove })` 走同一套 normalize/validate；`card#` 的 add 拒绝、remove 允许；单条 ≤30 字符、手写合计 ≤50；超限报错并保留原标签。`tag_worker` 是 leader-only、不唤醒 worker，并校验 `parentSessionId` 归属。
+- **预算**：整个标签数组 ≤200 字符、UTF-8 ≤600 字节；写 tag 同时 touch `lastActiveAt`，避免刚写的映射被安全线优先裁掉。
+- **关卡自动打标**：`update_card` 关闭卡（done/archived）时，用更新前的 `slots` 与最终标题给每个绑定槽位写 card 标签；只给登记表里、且 `parentSessionId` 属于该卡项目 leader 的 worker 打标。非 worker/别项目 session 跳过并 warning；写失败只记 `update_card` 的 `warnings`，不阻断关卡。`detachSession` 归档路径不触发关卡打标。
+- **名册与翻页**：`list_workers` 支持 `tag`/`tagPrefix`/`sessionId`/`sort`/`cursor`/`includeRetired`；每行紧凑单行，60 行内塞进 12k，每行只显示最近一条 card 标签 + `+N`。`sort=registered` 用 keyset cursor 承诺连续两页不重不漏；`sort=recent` 不重复但可能跳过移动项。
+- **活性与冷恢复**：`lastActiveAt` 在内存累计、按会话最多每 5 秒 flush，旧记录回落到 `lastUsedAt`/`registeredAt`；排序用 `max(lastUsedAt, lastActiveAt)`，显示 `cold`。任何恢复/活 agent 出现都清 `retiredAt`。
+- **派工失败回滚**：出生标签在建会话前校验；登记失败按反向顺序清卡槽、撤销/推迟 present、dispose、清 owners/workerIds，不能让 spawn 回执成功却没有登记。
+- **GC 边界**：退休而非删除，`includeRetired` 找回；退休记录由 GC 的保留期清理，不由安全线裁。
+
+## Alternatives considered
+
+- **硬上限 50 + 自动归档最久未用**：会淘汰下次想唤醒的 worker；归档是用户可见的持久状态；还要排除在跑/挂卡/用户正在聊的 worker。否决。
+- **加一个归档工具**：同上；用户明确不需要。
+- **把 PR 当主键（`PR#150:dev`）**：只覆盖 GitHub 代码工作流；研究、视频、运维、数据没有 PR，会被漏掉。改为卡+槽位+标题。否决。
+- **标题只做展示、不进 tag**：更规范，但 leader 要看懂还得再调一次工具；标题在关卡时写入、改动概率低，快照可接受。否决。
+- **自动打 `ref:pr:150` / `kind:dev`**：内容抽象、PR 中心、会重复；自动标签只留可读的 card 标题。否决。
+- **不做 `tag_worker`，只靠出生标签**：标签成为只写字段，leader 不能修正过期标题或补能力标签。否决。
+- **让 worker 自己打标签**：等于让执行者自评/自荐，prompt injection 也能污染名册。否决。
+- **继续保留软上限 + `force`**：与“允许超过 50”冲突，且“到顶劝复用”与“新工作默认新建”相反。否决。
+
+## Consequences
+
+- **50 不再保护资源**：worker 可以持续增长；GC 落地前登记表只受 5000 安全线约束，全受保护时文件会变大。
+- **标签是短窗口**：只留最近 3 张卡；第 4 张起旧标题丢失，卡库里还能用 `list_cards`/`read_card` 找回。标题是关卡快照，改名不回写，card 号+槽位前缀仍然对。
+- **200 字符约 600 字节**：5000 个 worker 最多多约 3MB 登记表；本机解析多几毫秒，慢盘/多实例共享 home 时更明显。
+- **不自动打 PR/issue 索引**：按 PR 找人要手写 `PR#150` 或先按卡 links 找卡。
+- **无卡的临时活覆盖不到**：`spawn_worker` 可以不带卡，这类工作只能靠手写标签。
+- **`lastActiveAt` 节流丢几秒**：崩溃/强杀时最后几秒不落盘，只影响排序与 GC 判据。
+- **手动归档仍会删记录与标签**：归档路径移除登记记录，`detachSession` 清 `slots` 时也不触发关卡打标。
+- **`tag_worker` 是新的 leader 工具**：工具面多一件；worker 自打标签被拒绝。
+- 收益：新工作可以放心新建，相关工作时能按卡/标签找回旧 worker；名册输出有上限，关卡的映射不再在卡关闭时无声消失。
+
+## Testing
+
+`tests/worker-tags.test.js` 覆盖规范化/标题公式/身份去重/预算；`tests/worker-registry.test.js` 覆盖 tags、`lastActiveAt`、3 条上限、安全线 protectedIds；`tests/dispatch.test.js` 覆盖 50 以上继续新建、spawn/tag_worker 同规则、tag/prefix/sessionId/cursor、登记失败回滚、用户下钻活性；`tests/list-workers.test.js` 覆盖紧凑渲染与 12k 截断；`tests/cards-tools.test.js` 覆盖关卡打标、最终标题、非 worker/别项目跳过、写失败 warning；`tests/tag-worker-tool.test.js` 覆盖工具契约。关键读数：50 个 worker 时 spawn 仍成功；第 4 条 card 标签挤掉最老；`sort=registered` 两页不重不漏；register 失败后无卡槽、无半成品、无 owners 残留。

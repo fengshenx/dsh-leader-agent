@@ -22,6 +22,7 @@ import { createMessageWorkerTool } from './tools/message-worker.js'
 import { createReadWorkerTool } from './tools/read-worker.js'
 import { createListWorkersTool } from './tools/list-workers.js'
 import { createListWorkerModelsTool } from './tools/list-worker-models.js'
+import { createTagWorkerTool } from './tools/tag-worker.js'
 import { createCreateCardTool, createUpdateCardTool, createListCardsTool, createReadCardTool } from './tools/cards.js'
 import { createNotificationStore } from './notification-store.js'
 import { createSettingsStore } from './settings-store.js'
@@ -89,6 +90,7 @@ export function createBundleTools({
   dispatcher,
   ctx,
   cards,
+  workers,
   resolveProject,
   canWriteCards,
   isWorkerSession,
@@ -112,6 +114,7 @@ export function createBundleTools({
     createReadWorkerTool({ dispatcher }),
     createListWorkersTool({ dispatcher }),
     createListWorkerModelsTool({ ctx }),
+    createTagWorkerTool({ dispatcher }),
     createCreateCardTool({
       store: cards,
       resolveProject,
@@ -125,6 +128,7 @@ export function createBundleTools({
       canWrite: canWriteCards,
       isWorkerSession,
       cardBindingsOf,
+      workers,
       logger,
     }),
     createListCardsTool({ store: cards, resolveProject, workerFacts }),
@@ -271,7 +275,7 @@ export function apply(ctx) {
     resolveWorkerCwd: (sessionId) => projectService.directoryOfLeader(sessionId),
     // 派工前要确认调用方是 leader，且索引真的读出来了，不能靠工具面的宽松放行。
     leaderIndex: projectService,
-    // 名册上限与投递卡门禁都读宿主现状：归档集合来自工作区注册表，卡绑定来自
+    // 名册过滤与投递卡门禁都读宿主现状：归档集合来自工作区注册表，卡绑定来自
     // 卡片库。注册表缺失时 provider 返回 undefined（不是空数组），名册据此标明
     // 列表可能含已归档会话；两者缺失时各自降级（不限数量 / 不做门禁），不阻塞派工。
     archivedSessionIds: () => ctx.get('workspaceRegistry')?.archivedSessionIds,
@@ -282,6 +286,8 @@ export function apply(ctx) {
     // 派工时绑卡：会话 id 是预生成的，绑好之后 leader 投递的第一条消息就带着
     // 角色槽位与卡片事实。
     bindCardSlot: (input) => cards.bindSlot(input),
+    // 派工失败回滚时摘掉已绑的卡槽位；漏掉会留下指向已销毁 worker 的死引用。
+    detachCardSlot: (sessionId) => cards.detachSession(sessionId),
     // 绑卡前校验归属与状态：与 update_card 同口径，跨项目、已关闭或已归档的卡
     // 都不能拿来绑 worker。
     resolveProject,
@@ -308,6 +314,7 @@ export function apply(ctx) {
     dispatcher,
     ctx,
     cards,
+    workers,
     resolveProject,
     canWriteCards,
     isWorkerSession: workerSessions.isWorkerSession,

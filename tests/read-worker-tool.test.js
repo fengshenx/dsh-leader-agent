@@ -379,31 +379,6 @@ test('sessionId 为空时拒绝', async () => {
   )
 })
 
-test('派工落盘失败的本进程窗口里也能读（owners 兜底）', async () => {
-  const fixture = makeFixture({
-    workers: {
-      async register() {
-        throw new Error('磁盘满')
-      },
-      async get() {
-        return undefined
-      },
-      async list() {
-        return []
-      },
-    },
-    sessionQuery: {
-      async readSession(sessionId) {
-        return { session: { id: sessionId }, inheritedEventCount: 0, events: fullTurn(1) }
-      },
-    },
-  })
-  const record = await fixture.dispatcher.dispatch({ parent, name: 'dev', signal: new AbortController().signal })
-  const result = await fixture.tool.execute({ sessionId: record.childId }, { agent: parent })
-  assert.equal(result.totalTurns, 1)
-  assert.match(result.text, /第 1 轮任务/)
-})
-
 /**
  * 宿主 rc.2 的 JSON Schema 执行子集（`packages/core/tools/src/json-schema.ts`）。
  * 越界关键字会让 `tools.register` 在注册时直接抛 `UNSUPPORTED_SCHEMA`，

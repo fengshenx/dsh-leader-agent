@@ -17,16 +17,17 @@
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { applyCardTag, applyManualTags, asTags } from './worker-tags.js'
 
 const REGISTRY_VERSION = 1
 
 /**
  * 登记表保留的最大条数。
  *
- * 记录永不主动删除，而每条都带任务正文——不设上限时文件随派工次数无界增长，
- * 每次登记又要整表读改写。子会话被宿主销毁后老记录本来也续不了，留最近一批够用。
+ * 这是**全局安全裁剪目标，不是产品上限**：裁剪必须跳过挂卡/在跑/活 agent/退休
+ * 记录，宁可变大也不静默删。5000 条在本机约 3MB，单次读改写十几毫秒。
  */
-const DEFAULT_MAX_WORKERS = 500
+const DEFAULT_MAX_WORKERS = 5000
 
 /**
  * 读旧登记表时补出最后使用时刻。
@@ -44,6 +45,38 @@ function withLastUsedAt(worker) {
     ...worker,
     lastUsedAt: typeof worker.registeredAt === 'number' ? worker.registeredAt : 0,
   }
+}
+
+/**
+ * 读旧登记表时补出最后活跃时刻。
+ *
+ * `lastActiveAt` 是后加的字段；旧文件里没有它时按 `lastUsedAt`/`registeredAt`
+ * 兜底，不能让老记录在活跃度排序与安全裁剪里落到 0。
+ *
+ * @param {object} worker - 登记记录
+ * @returns {object} 带 lastActiveAt 与 tags 的记录
+ */
+function withDerivedFields(worker) {
+  if (worker === null || typeof worker !== 'object' || Array.isArray(worker)) return worker
+  const lastUsedAt = typeof worker.lastUsedAt === 'number' ? worker.lastUsedAt : 0
+  const registeredAt = typeof worker.registeredAt === 'number' ? worker.registeredAt : 0
+  return {
+    ...worker,
+    tags: asTags(worker.tags),
+    lastActiveAt: typeof worker.lastActiveAt === 'number'
+      ? worker.lastActiveAt
+      : Math.max(lastUsedAt, registeredAt),
+  }
+}
+
+/**
+ * 一条记录的活跃度：最后活跃优先，其次最后使用，再退登记时间。
+ *
+ * @param {object} worker - 登记记录
+ * @returns {number} 毫秒时刻
+ */
+function activityOf(worker) {
+  return typeof worker.lastActiveAt === 'number' ? worker.lastActiveAt : 0
 }
 
 /**
@@ -79,7 +112,7 @@ export function createWorkerRegistry({
       if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.workers)) {
         throw new Error('worker 登记表结构非法：缺少 workers 数组')
       }
-      return { version: REGISTRY_VERSION, workers: parsed.workers.map(withLastUsedAt) }
+      return { version: REGISTRY_VERSION, workers: parsed.workers.map((worker) => withDerivedFields(withLastUsedAt(worker))) }
     } catch (error) {
       const backup = `${file}.corrupt-${Date.now()}`
       await rename(file, backup).catch(() => undefined)
@@ -135,6 +168,36 @@ export function createWorkerRegistry({
     return result
   }
 
+  /**
+   * 超过安全线时裁掉最久未活跃且不受保护的记录。
+   *
+   * `protectedIds` 由派工器给出（挂卡 / 活 agent / open turn / 退休）；登记表是
+   * 纯存储层，自己读不到这些事实。全受保护时不裁：宁可文件变大，也不静默删掉
+   * 卡上还指着的执行者。
+   *
+   * @param {{ version: number, workers: object[] }} registry - 登记表快照
+   * @param {Iterable<string>} [protectedIds] - 不能裁的会话 id
+   * @returns {string[]} 被裁掉的会话 id
+   */
+  function trimOverflow(registry, protectedIds) {
+    if (registry.workers.length <= maxWorkers) return []
+    const keep = new Set(protectedIds ?? [])
+    const candidates = registry.workers
+      .filter((worker) => !keep.has(worker.childId))
+      .sort((left, right) => activityOf(left) - activityOf(right)
+        || (left.registeredAt ?? 0) - (right.registeredAt ?? 0)
+        || String(left.childId).localeCompare(String(right.childId)))
+    const removeCount = Math.min(candidates.length, registry.workers.length - maxWorkers)
+    if (removeCount === 0) {
+      logger(`worker 登记表 ${registry.workers.length} 条，超过安全线 ${maxWorkers}，但全部受保护，本次不裁`)
+      return []
+    }
+    const removed = new Set(candidates.slice(0, removeCount).map((worker) => worker.childId))
+    registry.workers = registry.workers.filter((worker) => !removed.has(worker.childId))
+    logger(`worker 登记表超过安全线 ${maxWorkers}，裁掉 ${removed.size} 条最久未活跃且不受保护的记录：${[...removed].join('、')}`)
+    return [...removed]
+  }
+
   return {
     /**
      * 登记一个派出去的 worker。
@@ -143,31 +206,31 @@ export function createWorkerRegistry({
      * @param {string} worker.childId - 子会话 id
      * @param {string} worker.parentSessionId - 父会话 id
      * @param {string} worker.name - worker 显示名
+     * @param {string[]} [worker.tags] - 出生标签（调用方已按 worker-tags 规则校验）
      * @param {number} [worker.lastUsedAt] - 最后使用时刻；省略时用登记时刻
+     * @param {object} [options] - 选项
+     * @param {Iterable<string>} [options.protectedIds] - 安全线不能裁的会话 id
      * @returns {Promise<object>} 登记后的记录
      */
-    async register(worker) {
+    async register(worker, { protectedIds } = {}) {
       return serialize((registry) => {
         const existing = registry.workers.find((item) => item.childId === worker.childId)
         // 同一子会话重复登记时更新而非追加：续聊会再次登记，不更新就会出现两条
         // 同 id 的记录，查工时不知道该用哪条。
         if (existing !== undefined) {
-          Object.assign(existing, worker)
+          Object.assign(existing, worker, { tags: asTags(worker.tags ?? existing.tags) })
           return existing
         }
         const now = Date.now()
         const record = {
           ...worker,
+          tags: asTags(worker.tags),
           registeredAt: now,
           lastUsedAt: typeof worker.lastUsedAt === 'number' ? worker.lastUsedAt : now,
+          lastActiveAt: typeof worker.lastActiveAt === 'number' ? worker.lastActiveAt : now,
         }
         registry.workers.push(record)
-        if (registry.workers.length > maxWorkers) {
-          // 按登记时间留最近的一批。`sort` 是稳定的，同毫秒登记时保持原顺序，
-          // 淘汰的仍是更早那条。
-          registry.workers.sort((left, right) => (left.registeredAt ?? 0) - (right.registeredAt ?? 0))
-          registry.workers.splice(0, registry.workers.length - maxWorkers)
-        }
+        trimOverflow(registry, protectedIds)
         return record
       })
     },
@@ -306,6 +369,8 @@ export function createWorkerRegistry({
         if (existing === undefined) return undefined
         existing.lastReportAt = at
         existing.lastUsedAt = at
+        existing.lastActiveAt = at
+        delete existing.retiredAt
         await flush()
         return existing
       })
@@ -327,8 +392,80 @@ export function createWorkerRegistry({
         const existing = registry.workers.find((item) => item.childId === childId)
         if (existing === undefined) return undefined
         existing.lastUsedAt = at
+        existing.lastActiveAt = at
+        delete existing.retiredAt
         await flush()
         return existing
+      })
+    },
+
+    /**
+     * 记录一次任何来源的活跃时刻。
+     *
+     * 用户下钻的回合不在 `inflight`/`markReported` 里，必须单独记；否则名册排序
+     * 与 GC 会把用户常聊的 worker 当成最久没动的。派工器按会话节流到几秒一次，
+     * 不每回合整表写。
+     *
+     * @param {string} childId - worker 会话 id
+     * @param {number} [at] - 活跃时刻（毫秒）
+     * @returns {Promise<object | undefined>} 更新后的记录；没有这条时 undefined
+     */
+    async markActive(childId, at = Date.now()) {
+      return serializeDeferredWrite(async (registry, flush) => {
+        const existing = registry.workers.find((item) => item.childId === childId)
+        if (existing === undefined) return undefined
+        existing.lastActiveAt = at
+        delete existing.retiredAt
+        await flush()
+        return existing
+      })
+    },
+
+    /**
+     * 写一条自动 card 标签。
+     *
+     * 同身份替换标题并移到末尾；只留最近 3 条。写标签同时 touch `lastActiveAt`，
+     * 避免刚写的映射在下一次安全线裁剪里被当成最老记录。
+     *
+     * @param {string} childId - worker 会话 id
+     * @param {string} cardTag - 已生成的 `card#<n>:<slot> <title>` 标签
+     * @param {number} [at] - 写入时刻（毫秒）
+     * @returns {Promise<{ tags: string[], dropped: string[] } | undefined>} 新标签与被挤掉的 card 标签
+     */
+    async addCardTag(childId, cardTag, at = Date.now()) {
+      return serializeDeferredWrite(async (registry, flush) => {
+        const existing = registry.workers.find((item) => item.childId === childId)
+        if (existing === undefined) return undefined
+        const { tags, dropped } = applyCardTag(existing.tags, cardTag)
+        existing.tags = tags
+        existing.lastActiveAt = at
+        delete existing.retiredAt
+        await flush()
+        return { tags, dropped }
+      })
+    },
+
+    /**
+     * 增删手写标签。
+     *
+     * 先 remove 后 add、整次生效；`card#` 拒绝手写，长度/预算规则见 worker-tags。
+     * 超限直接抛错，不静默丢能力标签。写标签同时 touch `lastActiveAt`。
+     *
+     * @param {string} childId - worker 会话 id
+     * @param {{ add?: string[], remove?: string[] }} change - 要加/要删的标签
+     * @param {number} [at] - 写入时刻（毫秒）
+     * @returns {Promise<{ tags: string[] } | undefined>} 新标签；没有这条时 undefined
+     */
+    async updateTags(childId, { add, remove }, at = Date.now()) {
+      return serializeDeferredWrite(async (registry, flush) => {
+        const existing = registry.workers.find((item) => item.childId === childId)
+        if (existing === undefined) return undefined
+        const { tags } = applyManualTags(existing.tags, { add, remove })
+        existing.tags = tags
+        existing.lastActiveAt = at
+        delete existing.retiredAt
+        await flush()
+        return { tags }
       })
     },
 
