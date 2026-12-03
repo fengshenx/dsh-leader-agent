@@ -39,6 +39,30 @@ test('truncateChars：不切坏 ZWJ 家庭 emoji', () => {
   assert.doesNotMatch(truncateChars(family.repeat(2), 1), /\u200d…$/)
 })
 
+test('charLength：按字形簇计数，和截断同一口径', () => {
+  assert.equal(charLength('登录页'), 3)
+  assert.equal(charLength('👨‍👩‍👧‍👦'), 1)
+  assert.equal(charLength('🇨🇳'), 1)
+  assert.equal(charLength('👍🏽'), 1)
+})
+
+test('formatCardTag：emoji 标题也满足 50 字形簇上限', () => {
+  for (const emoji of ['👨‍👩‍👧‍👦', '🇨🇳', '👍🏽']) {
+    const result = formatCardTag({ number: 1, slot: 's'.repeat(32), title: emoji.repeat(20) })
+    assert.equal(result.ok, true, emoji)
+    assert.ok(
+      charLength(result.tag) <= CARD_TAG_MAX_CHARS,
+      `${emoji} 生成标签 ${charLength(result.tag)} 字形簇，超过 ${CARD_TAG_MAX_CHARS}`,
+    )
+  }
+})
+
+test('applyManualTags：全角与零宽变体不能绕过 card# 门禁', () => {
+  for (const tag of ['card＃42:dev 假卡', 'ＣＡＲＤ＃42:dev 假卡', 'card\u200b#42:dev 假卡']) {
+    assert.throws(() => applyManualTags([], { add: [tag] }), /card#/, tag)
+  }
+})
+
 test('formatCardTag：常见 dev 槽位标题刚好 30 字符', () => {
   const title = '一'.repeat(40)
   const result = formatCardTag({ number: 42, slot: 'dev', title })

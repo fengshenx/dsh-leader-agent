@@ -10,19 +10,19 @@
  * @module dsh-leader-agent/host/worker-tags
  */
 
-/** 整个标签数组的字符预算。 */
+/** 整个标签数组的字形簇预算（缺 Segmenter 时按码点）。 */
 export const TAG_TOTAL_MAX_CHARS = 200
 /** 整个标签数组的 UTF-8 字节兜底；中文标题按字节可能先于字符触顶。 */
 export const TAG_TOTAL_MAX_BYTES = 600
-/** 单条 card 标签（前缀 + 标题）的字符上限。 */
+/** 单条 card 标签（前缀 + 标题）的字形簇上限（缺 Segmenter 时按码点）。 */
 export const CARD_TAG_MAX_CHARS = 50
 /** 自动 card 标签最多保留几条。 */
 export const CARD_TAG_MAX_COUNT = 3
-/** 单条手写标签的字符上限。 */
+/** 单条手写标签的字形簇上限（缺 Segmenter 时按码点）。 */
 export const MANUAL_TAG_MAX_CHARS = 30
-/** 手写标签合计的字符预算；card 标签最多 150，二者相加 ≤200。 */
+/** 手写标签合计的字形簇预算；card 标签最多 150，二者相加 ≤200。 */
 export const MANUAL_TAG_TOTAL_CHARS = 50
-/** card 标题正文的字符上限。 */
+/** card 标题正文的字形簇上限。 */
 export const TITLE_MAX_CHARS = 30
 
 /** `card#<卡号>:<槽位>`，槽位沿用 SLOT_NAME_PATTERN 的字符集与 32 字符上限。 */
@@ -45,14 +45,24 @@ export function sanitizeTag(value) {
   return plain.replace(/\s+/g, ' ').trim()
 }
 
+/** 按字形簇切分文本；缺 `Intl.Segmenter` 的旧运行时回落到码点。 */
+const GRAPHEME_SEGMENTER = typeof Intl !== 'undefined'
+  && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : undefined
+
 /**
- * 按 Unicode 码点计数，避免把代理对切成两半。
+ * 按字形簇计数；缺 `Intl.Segmenter` 时回落到码点。
+ *
+ * 预算与截断必须同口径，否则按码点算出的预算配上按字素簇的截断会放行超预算标签。
+ * 同一段家庭 emoji 在两种运行时得到的计数不同，这是回落口径的已知差异。
  *
  * @param {string} text - 文本
- * @returns {number} 码点数
+ * @returns {number} 字形簇数（缺 Segmenter 时为码点数）
  */
 export function charLength(text) {
-  return [...text].length
+  if (GRAPHEME_SEGMENTER === undefined) return [...text].length
+  return Array.from(GRAPHEME_SEGMENTER.segment(text), () => 1).length
 }
 
 /**
@@ -64,12 +74,6 @@ export function charLength(text) {
 export function byteLength(text) {
   return Buffer.byteLength(text, 'utf8')
 }
-
-/** 按字形簇切分文本；缺 `Intl.Segmenter` 的旧运行时回落到码点。 */
-const GRAPHEME_SEGMENTER = typeof Intl !== 'undefined'
-  && typeof Intl.Segmenter === 'function'
-  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-  : undefined
 
 /**
  * 截断到最多 `max` 个字形簇，超出时补一个 `…`。
@@ -116,9 +120,9 @@ export function cardTagKey(tag) {
 /**
  * 生成一条 card 标签。
  *
- * 单条标签上限 50 字符；标题正文预算 = `min(30, 50 - 前缀长度 - 2)`，`-2` 给空格与
+ * 单条标签上限 50 字形簇；标题正文预算 = `min(30, 50 - 前缀长度 - 2)`，`-2` 给空格与
  * 截断后的 `…` 留位。前缀本身超过 50（极端卡号/槽位）时返回 `ok: false`，由调用方
- * 跳过并 warning，绝不产生超预算的标签。
+ * 跳过并 warning；返回前再校验一次，绝不产生超过 50 字形簇的标签。
  *
  * @param {{ number: number | string, slot: string, title?: string }} input - 卡号、槽位与标题
  * @returns {{ ok: true, tag: string } | { ok: false, reason: string }} 生成的标签或失败原因
@@ -129,13 +133,16 @@ export function formatCardTag({ number, slot, title }) {
     return { ok: false, reason: '卡号或槽位不合法' }
   }
   const prefix = `card#${number}:${slotText}`
-  if (prefix.length > CARD_TAG_MAX_CHARS) {
-    return { ok: false, reason: `card 前缀 ${prefix.length} 字符，超过单条 ${CARD_TAG_MAX_CHARS} 字符上限` }
+  const prefixLength = charLength(prefix)
+  if (prefixLength > CARD_TAG_MAX_CHARS) {
+    return { ok: false, reason: `card 前缀 ${prefixLength} 字形簇，超过单条 ${CARD_TAG_MAX_CHARS} 字形簇上限` }
   }
   const clean = sanitizeTag(title)
-  const budget = Math.min(TITLE_MAX_CHARS, CARD_TAG_MAX_CHARS - prefix.length - 2)
+  const budget = Math.min(TITLE_MAX_CHARS, CARD_TAG_MAX_CHARS - prefixLength - 2)
   const text = budget > 0 ? truncateChars(clean, budget) : ''
-  return { ok: true, tag: text === '' ? prefix : `${prefix} ${text}` }
+  const tag = text === '' ? prefix : `${prefix} ${text}`
+  // prefixLength + 1 + budget + … 已按字素簇计算，tag 不会超过 CARD_TAG_MAX_CHARS。
+  return { ok: true, tag }
 }
 
 /**
@@ -198,13 +205,19 @@ export function applyCardTag(tags, cardTag) {
  * 增删手写标签。
  *
  * 规则与 note 一致：`card#` 命名空间只能由关卡自动写，手写 add 拒绝；单条 ≤30
- * 字符、手写合计 ≤50 字符；加上 card 标签后总字符 ≤200、UTF-8 ≤600 字节。超限
+ * 字形簇、手写合计 ≤50 字形簇；加上 card 标签后总字形簇 ≤200、UTF-8 ≤600 字节。超限
  * 直接抛错，不静默丢能力标签；`add`/`remove` 在同一次调用里先删后加、整体生效。
  *
  * @param {string[]} tags - 现有标签
  * @param {{ add?: string[], remove?: string[] }} change - 要加/要删的标签
  * @returns {{ tags: string[] }} 新数组
  */
+function cardNamespaceText(tag) {
+  // 全角字母/＃与零宽字符不是合法命名空间分隔，但 NFKC + 去零宽后能还原成 card#；
+  // 校验用归一化文本，落盘仍保留 leader 原本写的标签。
+  return tag.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '')
+}
+
 export function applyManualTags(tags, { add = [], remove = [] } = {}) {
   const current = Array.isArray(tags) ? tags : []
   const removed = new Set(
@@ -216,7 +229,7 @@ export function applyManualTags(tags, { add = [], remove = [] } = {}) {
   for (const raw of Array.isArray(add) ? add : []) {
     const tag = sanitizeTag(raw)
     if (tag === '') throw new Error('标签不能为空')
-    if (/^card#/i.test(tag)) throw new Error('card# 标签由关卡自动维护，不能手写')
+    if (/^card#/i.test(cardNamespaceText(tag))) throw new Error('card# 标签由关卡自动维护，不能手写')
     if (charLength(tag) > MANUAL_TAG_MAX_CHARS) {
       throw new Error(`手写标签「${tag}」超过 ${MANUAL_TAG_MAX_CHARS} 字符`)
     }

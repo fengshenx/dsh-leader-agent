@@ -60,6 +60,21 @@ test('renderWorkerList：紧凑单行给出模型、状态、活跃、标签与�
   assert.ok(text.split('\n').filter((line) => line.startsWith('- worker「')).length === 1)
 })
 
+test('renderWorkerList：非 fullTags 时显示最近一条 card 标签，而不是最后一个手写标签', () => {
+  const text = renderWorkerList({
+    workers: [worker({ tags: ['card#42:dev 实现登录页', 'auth'] })],
+    archivedKnown: true,
+  })
+  assert.match(text, /标签 card#42:dev 实现登录页/)
+  assert.doesNotMatch(text, /标签 auth/)
+})
+
+test('renderWorkerList：includeRetired 时表头写含退休记录', () => {
+  const text = renderWorkerList({ workers: [worker()], archivedKnown: true, includeRetired: true })
+  assert.match(text, /含退休记录/)
+  assert.doesNotMatch(text, /未归档/)
+})
+
 test('renderWorkerList：sessionId 单查时 fullTags 显示全部标签', () => {
   const text = renderWorkerList({
     workers: [worker({ tags: ['auth', 'video', 'card#42:dev 实现登录页'] })],

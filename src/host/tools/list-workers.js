@@ -11,6 +11,7 @@
  */
 
 import { clipText, truncationMarker } from '../../shared/truncate.js'
+import { latestCardTag } from '../worker-tags.js'
 
 /** 默认列出多少个 worker：覆盖常见项目，又不至于把名册撑满 leader 上下文。 */
 const DEFAULT_LIMIT = 20
@@ -72,7 +73,7 @@ function renderWorker(worker, { fullTags = false } = {}) {
   parts.push(active === used ? `活跃 ${active}` : `活跃 ${active}；最后使用 ${used}`)
   const tags = Array.isArray(worker.tags) ? worker.tags : []
   if (tags.length > 0) {
-    const shown = fullTags ? tags : [tags.at(-1)]
+    const shown = fullTags ? tags : [latestCardTag(tags) ?? tags.at(-1)]
     const suffix = fullTags || shown.length === tags.length ? '' : ` +${tags.length - shown.length}`
     parts.push(`标签 ${clipText(shown.join('、'), TAG_LIMIT, '；完整标签用 sessionId 查')}${suffix}`)
   }
@@ -87,20 +88,34 @@ function renderWorker(worker, { fullTags = false } = {}) {
 /**
  * 把名册渲染成给模型看的文本。
  *
- * @param {{ workers: object[], total?: number, archivedKnown: boolean, nextCursor?: string, cursorFor?: (shown: number) => string | undefined, sort?: string }} roster - 名册
+ * 截断时必须把 `nextCursor` 同步回 roster：直接调 `listWorkers` 再把结果交给
+ * 本函数的代码，若继续用整页 limit 的游标，会跳过被 12k 截掉的中间记录。
+ *
+ * @param {object} roster - 名册
+ * @param {{ workers: object[], total?: number, archivedKnown: boolean, nextCursor?: string, cursorFor?: (shown: number) => string | undefined, includeRetired?: boolean, sort?: string }} roster.data - 字段
  * @param {object} [options] - 选项
  * @param {boolean} [options.fullTags] - 是否显示全部标签
- * @param {(shown: number) => void} [options.onShown] - 实际渲染条数回调（截断时的游标回退用）
+ * @param {(shown: number) => void} [options.onShown] - 实际渲染条数回调
  * @returns {string} 文本
  */
-export function renderWorkerList({ workers, total = workers.length, archivedKnown, nextCursor, cursorFor, sort = 'recent' }, { fullTags = false, onShown } = {}) {
+export function renderWorkerList(roster, { fullTags = false, onShown } = {}) {
+  const {
+    workers,
+    total = workers.length,
+    archivedKnown,
+    nextCursor,
+    cursorFor,
+    includeRetired = false,
+    sort = 'recent',
+  } = roster
   if (workers.length === 0) {
     return '本项目目前没有可用的 worker（未归档）。用 spawn_worker 派第一个工，或确认它们是否已经被归档。'
   }
   const order = sort === 'registered' ? '按登记顺序' : '最近活跃在前'
+  const scope = includeRetired ? '含退休记录' : '未归档'
   const headerFor = (shown) => total > shown
-    ? `本项目可用的 worker 共 ${total} 个（未归档，${order}），这里列出 ${shown} 个：`
-    : `本项目可用的 worker 共 ${total} 个（未归档，${order}）：`
+    ? `本项目可用的 worker 共 ${total} 个（${scope}，${order}），这里列出 ${shown} 个：`
+    : `本项目可用的 worker 共 ${total} 个（${scope}，${order}）：`
   const tailFor = (shown) => {
     const cursor = typeof cursorFor === 'function' ? cursorFor(shown) : nextCursor
     return [
@@ -118,12 +133,25 @@ export function renderWorkerList({ workers, total = workers.length, archivedKnow
     return full
   }
   const marker = truncationMarker(full.length, '；用 tag 过滤或 nextCursor 聚焦更少的 worker')
-  // 尾部先占位；超限时从最久未用的条目整块丢，不切半条。
+  // 尾部先占位；超限时从最久未用的条目整块丢，不切半条。至少留一条：单条
+  // worker 自己就超过 12k 时，把这一条压短并明确标注，而不是渲染空名册。
   let shown = workers.length
   let text = full
-  while (text.length > OUTPUT_LIMIT && shown > 0) {
+  while (text.length > OUTPUT_LIMIT && shown > 1) {
     shown -= 1
     text = [headerFor(shown), ...blocks.slice(0, shown), marker, ...tailFor(shown)].join('\n')
+  }
+  if (text.length > OUTPUT_LIMIT) {
+    const tail = [marker, ...tailFor(1)].join('\n')
+    const prefix = headerFor(1)
+    const budget = OUTPUT_LIMIT - prefix.length - tail.length - 2
+    const block = clipText(blocks[0], Math.max(0, budget), '；单条 worker 过长，已截断——用 sessionId 单查')
+    text = [prefix, block, tail].join('\n')
+  }
+  if (shown < workers.length && roster !== null && typeof roster === 'object') {
+    const cursor = typeof cursorFor === 'function' ? cursorFor(shown) : undefined
+    if (cursor === undefined) delete roster.nextCursor
+    else roster.nextCursor = cursor
   }
   onShown?.(shown)
   return text

@@ -706,7 +706,7 @@ export function createDispatcher({
    * @param {'recent' | 'registered'} [options.sort] - 排序键
    * @param {string} [options.cursor] - 上一页返回的 nextCursor
    * @param {boolean} [options.includeRetired] - 是否包含退休记录（默认不列）
-   * @returns {Promise<{ workers: object[], total: number, archivedKnown: boolean, nextCursor?: string }>} 名册
+   * @returns {Promise<{ workers: object[], total: number, archivedKnown: boolean, includeRetired: boolean, cursorFor: (shown: number) => string | undefined, nextCursor?: string }>} 名册
    */
   async function listWorkers({
     parent,
@@ -825,6 +825,7 @@ export function createDispatcher({
       workers: workersPage.map(({ sortAt: _sortAt, ...row }) => row),
       total,
       archivedKnown,
+      includeRetired: includeRetired === true,
       cursorFor,
       ...nextCursor === undefined ? {} : { nextCursor },
     }

@@ -5547,42 +5547,45 @@ test('回滚的摘卡/删登记/销毁失败只记日志，最终仍抛原始错
   }
 })
 
-test('只提供 listCardBindings 时，挂 active 卡的 worker 仍受安全线保护', async () => {
-  const fixture = createFixture()
-  const home = await makeTempDir('dsh-leader-agent-dispatch-')
-  try {
+test('三种卡绑定提供方组合下，挂 active 卡的 worker 都受安全线保护', async () => {
+  for (const mode of ['batch', 'list', 'both']) {
+    const fixture = createFixture()
+    const home = await makeTempDir('dsh-leader-agent-dispatch-')
     const workers = createWorkerRegistry({ home, maxWorkers: 2 })
     await workers.register({
       childId: 'card-worker',
       parentSessionId: 'parent-1',
       name: '挂卡工',
-      registeredAt: 1,
+      lastUsedAt: 1,
       lastActiveAt: 1,
     })
     await workers.register({
       childId: 'idle-worker',
       parentSessionId: 'parent-1',
       name: '空闲工',
-      registeredAt: 2,
+      lastUsedAt: 2,
       lastActiveAt: 2,
     })
+    const binding = [{ cardId: 'card-1', number: 1, title: '任务', status: 'active', slot: 'dev' }]
     const dispatcher = makeDispatcher({
       ctx: fixture.ctx,
       store: createNotificationStore({ home }),
       workers,
-      listCardBindings: async (sessionId) => (sessionId === 'card-worker'
-        ? [{ cardId: 'card-1', number: 1, title: '任务', status: 'active', slot: 'dev' }]
-        : []),
+      ...mode === 'list' || mode === 'both'
+        ? { listCardBindings: async (sessionId) => (sessionId === 'card-worker' ? binding : []) }
+        : {},
+      ...mode === 'batch' || mode === 'both'
+        ? { cardBindingsBySession: async () => new Map([['card-worker', binding]]) }
+        : {},
     })
     const record = await dispatcher.dispatch({
       parent: createParent('parent-1', fixture.delivered),
       name: '新工',
       signal: new AbortController().signal,
     })
-    assert.notEqual(await workers.get('card-worker'), undefined, '挂 active 卡的 worker 不能被裁')
-    assert.notEqual(await workers.get(record.childId), undefined, '新派出的 worker 不能被自己裁掉')
-    assert.equal(await workers.get('idle-worker'), undefined, '没有保护的最老记录应被裁')
-  } finally {
+    assert.notEqual(await workers.get('card-worker'), undefined, `${mode}: 挂 active 卡的 worker 不能被裁`)
+    assert.notEqual(await workers.get(record.childId), undefined, `${mode}: 新派出的 worker 不能被自己裁掉`)
+    assert.equal(await workers.get('idle-worker'), undefined, `${mode}: 没有保护的最老记录应被裁`)
   }
 })
 
@@ -5709,11 +5712,202 @@ test('listWorkers 截断时 cursor 按实际渲染条数回退，不跳过中间
     const last = rendered.at(-1).match(/会话 (worker-\d+)/)?.[1]
     assert.equal(typeof last, 'string')
     const cursor = typeof page.cursorFor === 'function' ? page.cursorFor(shownCount) : page.nextCursor
+    assert.equal(page.nextCursor, cursor, 'result.nextCursor 必须与截断后的 cursorFor(shown) 一致')
     const next = await dispatcher.listWorkers({ parent, limit: 50, sort: 'recent', cursor })
     assert.equal(typeof cursor, 'string')
     const lastNumber = Number(last.slice('worker-'.length))
     const nextNumber = Number(next.workers[0].sessionId.slice('worker-'.length))
     assert.equal(Math.abs(nextNumber - lastNumber), 1, `下一页第一条应紧接本页最后一条 ${last}，实际 ${next.workers[0].sessionId}`)
+  } finally {
+  }
+})
+
+test('renderWorkerList：单条 worker 自身超过 12k 时仍渲染一条并注明截断', () => {
+  const cards = Array.from({ length: 500 }, (_, index) => ({
+    number: index + 1,
+    title: 'y'.repeat(200),
+    slot: 'dev',
+    cardId: `card-${index}`,
+  }))
+  const text = renderWorkerList({
+    workers: [{
+      sessionId: 'worker-huge',
+      name: 'dev',
+      model: 'mock',
+      running: false,
+      tags: [],
+      cards,
+      lastUsedAt: 1,
+      lastActiveAt: 1,
+      cold: false,
+    }],
+    total: 1,
+    archivedKnown: true,
+  })
+  assert.ok(text.length <= 12_000, `输出仍应受 12k 上限约束，实际 ${text.length}`)
+  assert.match(text, /^- worker「/m)
+  assert.match(text, /单条 worker 过长/)
+})
+
+test('listWorkers 60 条 / limit 15 完整翻 4 页无重无漏', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  try {
+    const workers = createWorkerRegistry({ home })
+    for (let index = 0; index < 60; index += 1) {
+      await workers.register({
+        childId: `worker-${String(index).padStart(2, '0')}`,
+        parentSessionId: 'parent-1',
+        name: `工-${index}`,
+        lastUsedAt: index,
+        lastActiveAt: index,
+      })
+    }
+    const dispatcher = makeDispatcher({
+      ctx: fixture.ctx,
+      store: createNotificationStore({ home }),
+      workers,
+    })
+    const parent = createParent('parent-1', fixture.delivered)
+    const ids = []
+    let cursor
+    let pages = 0
+    do {
+      const page = await dispatcher.listWorkers({ parent, limit: 15, sort: 'recent', cursor })
+      assert.equal(page.workers.length, 15)
+      ids.push(...page.workers.map((worker) => worker.sessionId))
+      cursor = page.nextCursor
+      pages += 1
+    } while (cursor !== undefined)
+    assert.equal(pages, 4)
+    assert.equal(ids.length, 60)
+    assert.equal(new Set(ids).size, 60)
+  } finally {
+  }
+})
+
+test('register 抛错时派工回滚，卡槽/登记/会话都不留残留', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  try {
+    const base = createMemoryRegistry()
+    const failing = {
+      ...base,
+      async register() {
+        throw new Error('register failed')
+      },
+    }
+    const cards = createCardStore({ home })
+    const card = await cards.create({ title: '任务', projectId: 'project-a' })
+    const dispatcher = makeDispatcher({
+      ctx: fixture.ctx,
+      store: createNotificationStore({ home }),
+      workers: failing,
+      bindCardSlot: (input) => cards.bindSlot(input),
+      getCard: (cardId) => cards.get(cardId),
+      resolveProject: async () => ({ id: 'project-a' }),
+    })
+    const parent = createParent('parent-1', fixture.delivered)
+    await assert.rejects(
+      () => dispatcher.dispatch({ parent, name: '新工', cardId: card.id, slot: 'dev', signal: new AbortController().signal }),
+      /worker 登记失败，已回滚/,
+    )
+    assert.equal((await cards.get(card.id)).slots?.dev, undefined, '登记失败不能留下卡槽')
+    assert.equal(fixture.spawned[0].disposed, true, '登记失败要销毁刚建的会话')
+    assert.equal(await failing.get(fixture.spawned[0].sessionId), undefined, '登记失败不能留下登记')
+  } finally {
+  }
+})
+
+test('保护集合的卡绑定读失败时 fail closed，不裁任何记录', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const logs = []
+  try {
+    const workers = createWorkerRegistry({ home, maxWorkers: 2 })
+    await workers.register({ childId: 'old-a', parentSessionId: 'parent-1', name: '老一', lastUsedAt: 1, lastActiveAt: 1 })
+    await workers.register({ childId: 'old-b', parentSessionId: 'parent-1', name: '老二', lastUsedAt: 2, lastActiveAt: 2 })
+    const dispatcher = makeDispatcher({
+      ctx: fixture.ctx,
+      store: createNotificationStore({ home }),
+      workers,
+      logger: (line) => logs.push(line),
+      listCardBindings: async () => { throw new Error('cards read failed') },
+    })
+    const record = await dispatcher.dispatch({
+      parent: createParent('parent-1', fixture.delivered),
+      name: '新工',
+      signal: new AbortController().signal,
+    })
+    assert.notEqual(await workers.get('old-a'), undefined)
+    assert.notEqual(await workers.get('old-b'), undefined)
+    assert.notEqual(await workers.get(record.childId), undefined)
+    assert.ok(logs.some((line) => line.includes('保护集合不可读，跳过裁剪：cards read failed')))
+  } finally {
+  }
+})
+
+test('保护集合的活 agent 读失败时 fail closed，不裁任何记录', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const logs = []
+  try {
+    const workers = createWorkerRegistry({ home, maxWorkers: 2 })
+    await workers.register({ childId: 'old-a', parentSessionId: 'parent-1', name: '老一', lastUsedAt: 1, lastActiveAt: 1 })
+    await workers.register({ childId: 'old-b', parentSessionId: 'parent-1', name: '老二', lastUsedAt: 2, lastActiveAt: 2 })
+    const agents = fixture.ctx.get('agents')
+    const ctx = {
+      ...fixture.ctx,
+      get(key) {
+        if (key !== 'agents') return fixture.ctx.get(key)
+        return {
+          ...agents,
+          get(id) {
+            if (id === 'old-a') throw new Error('agents read failed')
+            return agents.get(id)
+          },
+        }
+      },
+    }
+    const dispatcher = makeDispatcher({
+      ctx,
+      store: createNotificationStore({ home }),
+      workers,
+      logger: (line) => logs.push(line),
+    })
+    const record = await dispatcher.dispatch({
+      parent: createParent('parent-1', fixture.delivered),
+      name: '新工',
+      signal: new AbortController().signal,
+    })
+    assert.notEqual(await workers.get('old-a'), undefined)
+    assert.notEqual(await workers.get('old-b'), undefined)
+    assert.notEqual(await workers.get(record.childId), undefined)
+    assert.ok(logs.some((line) => line.includes('保护集合不可读，跳过裁剪：agents read failed')))
+  } finally {
+  }
+})
+
+test('open turn 的 worker 在安全线裁剪时受保护', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  try {
+    const workers = createWorkerRegistry({ home, maxWorkers: 2 })
+    await workers.register({ childId: 'old-a', parentSessionId: 'parent-1', name: '老一', lastUsedAt: 1, lastActiveAt: 1 })
+    await workers.register({ childId: 'old-b', parentSessionId: 'parent-1', name: '老二', lastUsedAt: 2, lastActiveAt: 2 })
+    const dispatcher = makeDispatcher({
+      ctx: fixture.ctx,
+      store: createNotificationStore({ home }),
+      workers,
+    })
+    await fixture.emitSessionEvent('old-a', { type: 'turn/start', data: { turn: 1 } })
+    const record = await dispatcher.dispatch({
+      parent: createParent('parent-1', fixture.delivered),
+      name: '新工',
+      signal: new AbortController().signal,
+    })
+    assert.notEqual(await workers.get('old-a'), undefined, 'open turn 的 worker 不能被裁')
+    assert.notEqual(await workers.get(record.childId), undefined)
   } finally {
   }
 })
