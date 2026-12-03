@@ -28,7 +28,8 @@ worker 是常驻根会话，派工登记表按项目记录续聊与归属。现�
 ### 登记表安全线：与删上限同批
 
 - `maxWorkers` 从 500 提到 5000，是**全局安全裁剪目标，不是产品上限**。
-- 裁剪必须跳过挂 active 卡 / 在跑的记录、按 `lastActiveAt` 而不是 `registeredAt`，并打日志；如果所有记录都受保护，宁可不裁（文件变大），也不静默删。
+- 裁剪决策放在 dispatcher（它能读卡片、活 agent 与 open turn），把 protectedIds 传给登记表；registry 只做机械删除。protected = 挂 active 卡 ∪ 有活 agent ∪ 有 open turn（含用户下钻）；不能只看 `inflight`，它只记 leader 派出的轮次。
+- 裁剪按 `lastActiveAt` 而不是 `registeredAt`，并打日志；如果所有记录都受保护，宁可不裁（文件变大），也不静默删。
 - 删 50 上限必须和这条同批落地。当前 `register()` 超过上限时直接 `splice` 最老记录、无任何保护；先删 50 再等 GC，第 501 个 worker 起会静默删掉挂卡记录，卡上 `slots` 变成死引用，`message_worker` 只能报“没有派工记录”。
 
 ### 标签是检索入口
@@ -40,9 +41,10 @@ worker 是常驻根会话，派工登记表按项目记录续聊与归属。现�
   - 同一身份（`card#<n>:<slot>`）重复关卡时替换标题并移到末尾；不是按整串比较，否则重开关卡改标题会变成两条、吃掉 3 条上限。
   - 第 4 条起丢最老的 card 标签。
 - 手写标签放能力/工具（`video`、`research`、`auth`、`ffmpeg`）和可选的 `PR#150`/`issue#7`；不做自动 `kind:`/`ref:`——自动标签必须让人一眼看懂。
-- `card#` 是自动命名空间：`tag_worker` 的 `add` 拒绝 `card#` 标签，`remove` 可以删（包括过期的 card 标签）；自动标签只由关卡维护，下次关卡会重新加回。
+- `card#` 是自动命名空间（大小写不敏感）：`spawn_worker({tags})` 与 `tag_worker` 的 `add` 都拒绝 `card#`，`remove` 可以删（包括过期的 card 标签）；自动标签只由关卡维护，下次关卡会重新加回。
+- 所有写标签路径（`spawn_worker({tags})`、`tag_worker({add})`、关卡自动打标）共用一套 normalize/validate：控制字符清洗、30/50 预算、超限拒绝并可见；不存在“某个入口绕过命名空间/预算”的旁路。
 - 标签是 leader 的字段：worker 不能给自己打标签（与 `update_card` 只能动 links 同一口径）；`tag_worker` 与 `message_worker` 同口径校验 `parentSessionId` 归属，防跨项目写。
-- 领域由卡片的 `kind`/标题表达；按领域自动检索依赖 `list_cards` 加 `kind` 过滤（小改，同批或紧随），不在 worker 上复制 `kind`。
+- 领域由卡片的 `kind`/标题表达；按领域自动检索依赖 `list_cards` 加 `kind` 过滤（依赖项，见「依赖」），不在 worker 上复制 `kind`。
 
 ### 标签预算
 
@@ -50,11 +52,11 @@ worker 是常驻根会话，派工登记表按项目记录续聊与归属。现�
 |---|---|
 | 总预算 | 标签文本 ≤200 字符（UTF-8 存储 ≤600 字节兜底） |
 | card 标签 | ≤50 字符/条，最多 3 条，合计 ≤150；超出单条时截标题，不截前缀 |
-| card 标题 | `min(30, 50 - 前缀长度 - 1)` 字符；长槽位（最多 32 字符）会把标题压短甚至没有标题 |
+| card 标题 | `min(30, 50 - 前缀长度 - 2)` 字符（2 = 空格 + `…`）；≤0 时不留空格/标题 |
 | card 条数 | 第 4 条先丢最老，再加新的；始终只留 3 条 |
 | 手写标签 | ≤30 字符/条，合计 ≤50；超了拒绝新增并返回 `dropped` |
 
-- `min(30, ...)` 解决“单条 50 字符”和“30 字标题”的冲突：常见 `dev` 前缀约 12 字符，标题正好 30；32 字符槽位只剩几字符标题，这是有意的边界，不是违背规则。
+- `min(30, 50 - 前缀 - 2)` 解决“单条 50 字符”和“30 字标题”的冲突：常见 `dev` 前缀约 11 字符，标题正好 30；32 字符槽位只剩几字符标题，这是有意的边界，不是违背规则。`-2` 是给空格和截断后的 `…` 留的位置；空标题不留尾随空格。
 - 3 条 × 50 = 150，手写保底 50，合计 200；常见 `card#42:dev ` 42 字符 × 3 = 126，手写还有 74 的余量，但只允许用 50，留一点缓冲。
 - 手写标签是 leader 的判断，不静默丢：满了就拒绝新增并返回 `dropped`，由 leader 先 remove 再加。
 
@@ -63,15 +65,19 @@ worker 是常驻根会话，派工登记表按项目记录续聊与归属。现�
 - 卡还 active 时 `slots` 就是工作单元→worker 的现成映射；关卡清空 `slots` 才是信息丢失的时刻。
 - `update_card` 关闭卡（active → done/archived）时，用更新前的 `slots` 给每个绑定槽位加 `card#<number>:<slot> <title>`。
 - 标题取最终标题（同一次调用改标题时用 `input.title ?? existing.title`）；30 字符截断、换行/控制字符折空格、空标题不带后缀。标题是快照；之后改标题不回写，card ID 前缀仍然对。
-- 只给登记表里确认是 worker 的 session 打标；非 worker session 跳过并记 warning，不补一条没有 `parentSessionId` 的记录。
+- 只给登记表里确认是 worker、且 `parentSessionId` 属于这张卡所在项目 leader 的 session 打标；`update_card` 的 `slots` 只校验 sessionId 非空，不能当归属证明。非 worker/别项目 session 跳过并记 warning，不补一条没有 `parentSessionId` 的记录。
 - 写标签失败不阻断关卡，但 warning 要进 `update_card` 的 `warnings` 结果，不能只写 logger；这条映射会丢，leader 要能看到。
 - `cards.detachSession()`（worker 被归档时）也会清 `slots`，但不触发关卡打标；这条路径不补标签，Risks 里写明。
 
 ### 入口
 
-- `spawn_worker({ tags })`（加参数）：出生标签。
-- `tag_worker({ sessionId, add?, remove? })`（**新增工具**）：leader 增/删/改标签；同一次调用里的 add/remove 在一次串行写里原子生效；**不唤醒** worker；worker 调用拒绝；校验 `parentSessionId` 归属；手写标签清洗换行/控制字符。
-- `list_workers({ tag?, tagPrefix?, sessionId?, offset?, includeRetired? })`（加参数）：查；`sessionId` 返回该 worker 的完整标签，便于核对后再改；`tag`/`tagPrefix` 做过滤。
+- `spawn_worker({ tags })`（加参数）：出生标签与 `tag_worker` 同规则（拒绝 `card#`、清洗、预算）；与 `workers.register` 同一次写，失败就 dispose 刚建的 worker 并让 spawn 失败，不能回执成功却没有登记/标签。
+- `tag_worker({ sessionId, add?, remove? })`（**新增工具**）：leader 增/删/改标签；先 remove 后 add，整次 all-or-nothing；**不唤醒** worker；worker 调用拒绝；校验 `parentSessionId` 归属；手写标签清洗换行/控制字符；`card#` 的 add 拒绝、remove 允许。
+- `list_workers({ tag?, tagPrefix?, sessionId?, sort?, cursor?, includeRetired? })`（加参数）：查；`sessionId` 返回该 worker 的完整标签，便于核对后再改；`tag`/`tagPrefix` 做过滤；翻页用 `cursor`（见「列表分页」）。
+
+### 依赖
+
+- `list_cards({ kind })` 是领域检索的后续依赖（当前 `parseListQuery` 没有 `kind`）。本 note 不把它列为验收；在它落地前，领域检索只能靠手写能力标签或按卡号查卡；实现 PR 不要把它当阻塞。
 
 ### 唤醒 vs 新建：冷恢复有成本
 
@@ -84,14 +90,15 @@ worker 是常驻根会话，派工登记表按项目记录续聊与归属。现�
 
 ### 列表分页与渲染
 
-- `list_workers` 默认按 `max(lastUsedAt, lastActiveAt)` 降序；`offset` 翻页改用不可变键（`registeredAt` + `sessionId`）稳定排序，避免翻页期间有人被使用导致跳/重；两者顺序不同时在提示里说明。
-- 50 条 × 每行标签会顶到 `renderWorkerList` 的 12,000 字符硬上限。每行最多显示 1 条 card 标签 + `+N`；更多用 `sessionId` 或 tag 过滤查看；被截掉的行/标签要有提示，验收断言渲染出的条数与提示，不只 `workers.length`。
+- `list_workers` 加 `sort`：`recent`（默认，按 `max(lastUsedAt, lastActiveAt)` 降序）与 `registered`（按 `registeredAt` 降序）。翻页用 keyset `cursor`（上一页最后一条的排序键 + sessionId），不用 offset：不可变键不等于稳定分页，新 spawn 会插到顶部，offset 仍会跳/重。
+- `sort=registered` 的 cursor 对新增稳定（新记录在 cursor 之前，不会让后续页跳/重）；`sort=recent` 的 cursor 是尽力而为，移动中的 worker 可能被跳过，但不会重复。
+- 50 行预算要把 `lastActiveAt`/`lastUsedAt`/`cold`/标签都算进去：当前多行格式 50 行 + 新字段会超 12k。实现优先把行压成紧凑单行；否则把 max 降到 30–40，或抬 `OUTPUT_LIMIT`；验收断言渲染出的行数 + 时间戳 + 标签提示，不只 `workers.length`。
 
 ### GC 的边界（后续实现）
 
 - 现在不实现自动 GC；先留判据：`lastActiveAt`（任何 turn，包括用户下钻）、`retiredAt`/`dormant`，以及“挂 active 卡 / 在跑的永不回收”。
 - 活性不能只看 `lastUsedAt`：它只记派工与回报，用户天天聊的 worker 会被误判。
-- GC 建议“退休”而不是“删除”：`dispose` 释放内存，保留登记记录、标签与会话日志；`list_workers` 默认不列退休的，但 `includeRetired` 能找回；`message_worker` 命中退休的时 `agents.resume` 冷恢复并清退休标记。
+- GC 建议“退休”而不是“删除”：`dispose` 释放内存，保留登记记录、标签与会话日志；`list_workers` 默认不列退休的，但 `includeRetired` 能找回；任何恢复/活 agent 出现（包括用户从项目树直接打开）都清 `retiredAt`，不能只靠 `message_worker` 的入口。
 - `maxWorkers`/裁剪保护已经移到“登记表安全线”，与删上限同批；GC 只负责退休，不再负责防止记录被静默删。
 
 ## Alternatives considered
@@ -110,23 +117,28 @@ worker 是常驻根会话，派工登记表按项目记录续聊与归属。现�
 ## Acceptance criteria
 
 - 已有 50 个 worker 时 `spawn_worker` 仍成功；`force` 从工具参数与文档中消失。
-- 超过 `maxWorkers` 时挂卡/在跑记录不被裁掉，裁剪有日志；全受保护时允许文件变大，不静默删。
-- `list_workers` 最多取 50 条；超过时带“还有 N 个”的提示；渲染条数受 12,000 字符限制，被截掉的行/标签有提示。
+- 超过 `maxWorkers` 时：dispatcher 提供 protectedIds（挂卡 ∪ 活 agent ∪ open turn，含用户下钻），挂卡/在跑记录不被裁；裁剪有日志；全受保护时允许文件变大，不静默删。
+- `list_workers` 最多取 50 条；`sort=recent` 首屏按活跃排序，`sort=registered` 用 cursor 连续两页不重不漏；翻页期间新 spawn/使用不会让第 2 页跳/重；`sort=recent` 允许跳过移动项但不重复；超过时带“还有 N 个”的提示。
+- 50 行渲染预算包含时间戳与标签；被截掉的行/标签有提示；验收断言渲染行数 + 时间戳 + 标签提示。
 - 排在第 51 位的 worker 能通过 `tag` 或 `tagPrefix` 被列出；`tagPrefix=card#42:` 不命中 `card#420:dev`；仅靠 `limit` 不行。
 - 关闭卡后，`list_workers` 直接显示 `card#42:dev 实现登录页`；leader 不需要再调 `read_card` 才能看懂。
-- 标题正文按 `min(30, 50 - 前缀 - 1)` 截断；第 4 次关卡时最老的 card 标签被丢掉，仍只有 3 条；重开关卡改标题只保留一条同身份标签。
+- 标题正文按 `min(30, 50 - 前缀 - 2)` 截断，空标题不留尾随空格；第 4 次关卡时最老的 card 标签被丢掉，仍只有 3 条；重开关卡改标题只保留一条同身份标签。
 - 200 字符预算：3 条 card ≤150、手写 ≤50；长槽位标题变短；单条超 50 截标题，第 4 条丢最老 card，手写超 50 拒绝新增。
-- `tag_worker` 的 add/remove 在同一次调用里原子生效；非法 add 不删除旧标签；`card#` 的 add 被拒绝、remove 允许；跨项目写被拒绝；控制字符被清洗；不改模型 route、不唤醒 worker。
+- `spawn_worker({tags})` 与 `tag_worker` 同规则：`card#` 被拒、控制字符清洗、超预算拒绝；出生标签/登记写失败时 spawn 失败并 dispose，不静默成功。
+- `tag_worker` 的 add/remove 先 remove 后 add、整次原子生效；非法 add 不删除旧标签；`card#` 的 add 被拒绝、remove 允许（大小写不敏感）；跨项目写被拒绝；不改模型 route、不唤醒 worker。
 - `list_workers({ sessionId })` 返回完整标签；`list_workers({ tag })` / `tagPrefix` 能找到对应 worker；`spawn_worker` 接受出生标签。
 - `lastActiveAt` 在用户下钻后更新并参与排序；旧记录回落后不排到 0；写盘有节流。
-- 同一次 `update_card` 改标题+关卡用最终标题；非 worker session 跳过并记 warning；写标签失败在 `update_card` 的 `warnings` 里可见；归档路径不补标签。
-- 领域检索依赖 `list_cards({ kind })`；在该过滤落地前，只能靠手写能力标签或按卡号查卡。
-- 单元测试覆盖：标题截断/清洗、身份去重、3 条 card 上限、200 字符优先级、`card#42:` 前缀边界、`update_card` 的关卡打标、`maxWorkers` 裁剪跳过挂卡记录、`tag_worker` 的原子性与越权。
+- 同一次 `update_card` 改标题+关卡用最终标题；非 worker/别项目 session 跳过并记 warning；写标签失败在 `update_card` 的 `warnings` 里可见；归档路径不补标签。
+- 用户从项目树直接打开退休 worker 后，默认名册可见/退休标记被清。
+- `list_cards({ kind })` 是依赖项，不在本 note 的验收内；未落地前领域检索只能手写能力标签或按卡号查卡。
+- 单元测试覆盖：标题截断/清洗、身份去重、3 条 card 上限、200 字符优先级、`card#42:` 前缀边界、`update_card` 的关卡打标、`maxWorkers` 裁剪 protectedIds、`tag_worker` 的原子性/越权、出生标签同规则、`sort` 分页、退休恢复、渲染预算。
 
 ## Risks
 
 - **标题是快照**：关卡后改标题不回写，tag 里的标题会旧；card ID 前缀仍然对，读卡可看最新。概率低，接受。
 - **200 字符约 600 字节**：5000 个 worker 最多多 ~3MB 登记表；本机解析多几毫秒。慢盘、多实例共享 home 时更明显。
+- **50 行要塞进 12k，展示格式会变**：优先压成紧凑单行，现有逐字段多行格式的可读性要重新复核；不压就只能把 max 降到 30–40 或抬输出上限。
+- **出生标签/登记写失败会让 spawn 失败并回滚**：比现在 logger-only 更严格，IO 抖动时更容易被看到；换来的是不会回执成功却没有登记记录。
 - **3 条 card 是短窗口**：第 4 张卡起旧标题丢失；卡库里还在，可用 `list_cards` / `read_card` 找回。
 - **不自动打 PR/issue 索引**：按 PR 找人要手写 `PR#150` 或先按卡 links 找卡；这是为可读性做的取舍。
 - **标题可能含敏感内容**：标签落本地登记表；不额外脱敏，按项目数据边界处理。
