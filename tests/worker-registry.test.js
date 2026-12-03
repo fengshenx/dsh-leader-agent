@@ -363,7 +363,7 @@ test('updateTags：原子增删、拒绝 card#、越界报错', async () => {
   assert.equal(await registry.updateTags('missing', { add: ['auth'] }), undefined)
 })
 
-test('安全线裁剪跳过 protectedIds，全受保护时不裁', async () => {
+test('安全线裁剪跳过 protectedIds，未保护的新记录照裁', async () => {
   const home = await makeTempDir('dsh-leader-agent-registry-')
   const warned = []
   const registry = createWorkerRegistry({ home, maxWorkers: 2, logger: (message) => warned.push(message) })
@@ -374,12 +374,13 @@ test('安全线裁剪跳过 protectedIds，全受保护时不裁', async () => {
   assert.equal(await registry.get('child-2'), undefined, '最老的未保护记录应被裁')
   assert.equal((await registry.get('child-3')).name, '三')
 
-  const all = createWorkerRegistry({ home, maxWorkers: 1, logger: (message) => warned.push(message) })
-  await all.register({ childId: 'a', parentSessionId: 'p', name: 'a' })
-  await all.register({ childId: 'b', parentSessionId: 'p', name: 'b' }, { protectedIds: ['a', 'b'] })
-  assert.notEqual(await all.get('a'), undefined)
-  assert.notEqual(await all.get('b'), undefined)
-  assert.ok(warned.some((message) => message.includes('全部受保护')))
+  const guardedHome = await makeTempDir('dsh-leader-agent-registry-')
+  const guarded = createWorkerRegistry({ home: guardedHome, maxWorkers: 1, logger: (message) => warned.push(message) })
+  await guarded.register({ childId: 'a', parentSessionId: 'p', name: 'a' })
+  // 只保护旧记录：新登记记录不自动受保护，由 dispatch 在登记后把自己的 id 加进去。
+  await guarded.register({ childId: 'b', parentSessionId: 'p', name: 'b' }, { protectedIds: ['a'] })
+  assert.notEqual(await guarded.get('a'), undefined, '受保护的旧记录不能被裁')
+  assert.equal(await guarded.get('b'), undefined, '未受保护的新记录应被裁')
 })
 
 test('安全线按 lastActiveAt 裁，不按 registeredAt', async () => {

@@ -24,11 +24,19 @@ test('sanitizeTag：控制字符折空格、连续空白压一个、首尾去空
   assert.equal(sanitizeTag(7), '')
 })
 
-test('truncateChars：按码点截断并补省略号，不切代理对', () => {
+test('truncateChars：按字形簇截断并补省略号，不切代理对', () => {
   assert.equal(truncateChars('登录页', 3), '登录页')
   assert.equal(truncateChars('登录页面', 3), '登录页…')
   assert.equal(truncateChars('😀😀😀', 2), '😀😀…')
   assert.equal(truncateChars('abc', 0), '')
+})
+
+test('truncateChars：不切坏 ZWJ 家庭 emoji', () => {
+  const family = '👨‍👩‍👧‍👦'
+  assert.equal(truncateChars(family, 1), family)
+  assert.equal(truncateChars(family.repeat(2), 1), `${family}…`)
+  assert.equal(truncateChars(`a${family}b`, 2), `a${family}…`)
+  assert.doesNotMatch(truncateChars(family.repeat(2), 1), /\u200d…$/)
 })
 
 test('formatCardTag：常见 dev 槽位标题刚好 30 字符', () => {

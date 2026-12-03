@@ -65,18 +65,29 @@ export function byteLength(text) {
   return Buffer.byteLength(text, 'utf8')
 }
 
+/** 按字形簇切分文本；缺 `Intl.Segmenter` 的旧运行时回落到码点。 */
+const GRAPHEME_SEGMENTER = typeof Intl !== 'undefined'
+  && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : undefined
+
 /**
- * 截断到最多 `max` 个码点，超出时补一个 `…`。
+ * 截断到最多 `max` 个字形簇，超出时补一个 `…`。
+ *
+ * 用 `Intl.Segmenter` 而不是码点：家庭 emoji 这类 ZWJ 序列按码点切会留下
+ * 悬空 ZWJ，显示成半个字形。旧运行时没有 Segmenter 时退回码点，保持原有边界。
  *
  * @param {string} text - 文本
- * @param {number} max - 正文最多多少码点；`…` 另算
+ * @param {number} max - 正文最多多少字形簇；`…` 另算
  * @returns {string} 截断后的文本
  */
 export function truncateChars(text, max) {
   if (max <= 0) return ''
-  const chars = [...text]
-  if (chars.length <= max) return text
-  return `${chars.slice(0, max).join('')}…`
+  const segments = GRAPHEME_SEGMENTER === undefined
+    ? [...text]
+    : Array.from(GRAPHEME_SEGMENTER.segment(text), (part) => part.segment)
+  if (segments.length <= max) return text
+  return `${segments.slice(0, max).join('')}…`
 }
 
 /**

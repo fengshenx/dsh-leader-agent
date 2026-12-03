@@ -105,8 +105,21 @@ test('renderWorkerList：超限时整块丢 worker，尾部提示不被切掉', 
     })),
   })
   const workers = Array.from({ length: 50 }, (_, index) => stress(index))
-  const text = renderWorkerList({ workers, total: 120, archivedKnown: false, nextCursor: 'abc' })
+  let shown = 0
+  const cursorCalls = []
+  const text = renderWorkerList({
+    workers,
+    total: 120,
+    archivedKnown: false,
+    nextCursor: 'page-limit',
+    cursorFor: (count) => {
+      cursorCalls.push(count)
+      return `cursor-${count}`
+    },
+  }, { onShown: (count) => { shown = count } })
   const kept = text.split('\n').filter((line) => line.startsWith('- worker「')).length
+  assert.equal(shown, kept, 'onShown 必须回传实际渲染条数')
+  assert.equal(cursorCalls.at(-1), kept, '截断后的游标必须按实际渲染条数回退')
   assert.ok(text.length <= 12_000, `输出应受整表上限约束，实际 ${text.length}`)
   assert.ok(kept > 0 && kept < workers.length, `应整块丢到部分 worker，实际保留 ${kept}`)
   assert.match(text, new RegExp(`还有 ${120 - kept} 个未列出；用 nextCursor 继续`))
@@ -118,7 +131,7 @@ test('renderWorkerList：超过 total 时提示 more，并区分 nextCursor/tag'
   const withoutCursor = renderWorkerList({ workers: [worker()], total: 2, archivedKnown: true })
   assert.match(withoutCursor, /还有 1 个未列出；用 tag 过滤/)
   const withCursor = renderWorkerList({ workers: [worker()], total: 2, archivedKnown: true, nextCursor: 'abc' })
-  assert.match(withCursor, /还有 1 个未列出；用 nextCursor 继续/)
+  assert.match(withCursor, /还有 1 个未列出；用 nextCursor 继续：`abc`/)
 })
 
 test('renderWorkerList：sort=registered 时表头写按登记顺序', () => {

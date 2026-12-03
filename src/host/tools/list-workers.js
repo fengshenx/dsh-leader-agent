@@ -87,12 +87,13 @@ function renderWorker(worker, { fullTags = false } = {}) {
 /**
  * 把名册渲染成给模型看的文本。
  *
- * @param {{ workers: object[], total?: number, archivedKnown: boolean, nextCursor?: string, sort?: string }} roster - 名册
+ * @param {{ workers: object[], total?: number, archivedKnown: boolean, nextCursor?: string, cursorFor?: (shown: number) => string | undefined, sort?: string }} roster - 名册
  * @param {object} [options] - 选项
  * @param {boolean} [options.fullTags] - 是否显示全部标签
+ * @param {(shown: number) => void} [options.onShown] - 实际渲染条数回调（截断时的游标回退用）
  * @returns {string} 文本
  */
-export function renderWorkerList({ workers, total = workers.length, archivedKnown, nextCursor, sort = 'recent' }, { fullTags = false } = {}) {
+export function renderWorkerList({ workers, total = workers.length, archivedKnown, nextCursor, cursorFor, sort = 'recent' }, { fullTags = false, onShown } = {}) {
   if (workers.length === 0) {
     return '本项目目前没有可用的 worker（未归档）。用 spawn_worker 派第一个工，或确认它们是否已经被归档。'
   }
@@ -100,16 +101,22 @@ export function renderWorkerList({ workers, total = workers.length, archivedKnow
   const headerFor = (shown) => total > shown
     ? `本项目可用的 worker 共 ${total} 个（未归档，${order}），这里列出 ${shown} 个：`
     : `本项目可用的 worker 共 ${total} 个（未归档，${order}）：`
-  const tailFor = (shown) => [
-    total > shown
-      ? `（还有 ${total - shown} 个未列出；${nextCursor === undefined ? '用 tag 过滤' : '用 nextCursor 继续'}。）`
-      : undefined,
-    archivedKnown ? undefined : '（当前组合读不到归档集合，列表可能包含已归档会话）',
-    RUNNING_NOTE,
-  ].filter((line) => line !== undefined)
+  const tailFor = (shown) => {
+    const cursor = typeof cursorFor === 'function' ? cursorFor(shown) : nextCursor
+    return [
+      total > shown
+        ? `（还有 ${total - shown} 个未列出；${cursor === undefined ? '用 tag 过滤' : `用 nextCursor 继续：\`${cursor}\``}。）`
+        : undefined,
+      archivedKnown ? undefined : '（当前组合读不到归档集合，列表可能包含已归档会话）',
+      RUNNING_NOTE,
+    ].filter((line) => line !== undefined)
+  }
   const blocks = workers.map((worker) => renderWorker(worker, { fullTags }))
   const full = [headerFor(workers.length), ...blocks, ...tailFor(workers.length)].join('\n')
-  if (full.length <= OUTPUT_LIMIT) return full
+  if (full.length <= OUTPUT_LIMIT) {
+    onShown?.(workers.length)
+    return full
+  }
   const marker = truncationMarker(full.length, '；用 tag 过滤或 nextCursor 聚焦更少的 worker')
   // 尾部先占位；超限时从最久未用的条目整块丢，不切半条。
   let shown = workers.length
@@ -118,6 +125,7 @@ export function renderWorkerList({ workers, total = workers.length, archivedKnow
     shown -= 1
     text = [headerFor(shown), ...blocks.slice(0, shown), marker, ...tailFor(shown)].join('\n')
   }
+  onShown?.(shown)
   return text
 }
 

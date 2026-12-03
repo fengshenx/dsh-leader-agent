@@ -189,7 +189,7 @@ export function createWorkerRegistry({
         || String(left.childId).localeCompare(String(right.childId)))
     const removeCount = Math.min(candidates.length, registry.workers.length - maxWorkers)
     if (removeCount === 0) {
-      logger(`worker 登记表 ${registry.workers.length} 条，超过安全线 ${maxWorkers}，但全部受保护，本次不裁`)
+      logger(`worker 登记表 ${registry.workers.length} 条，超过安全线 ${maxWorkers}，但全部受保护，受保护记录已超上限，未裁`)
       return []
     }
     const removed = new Set(candidates.slice(0, removeCount).map((worker) => worker.childId))
@@ -210,9 +210,10 @@ export function createWorkerRegistry({
      * @param {number} [worker.lastUsedAt] - 最后使用时刻；省略时用登记时刻
      * @param {object} [options] - 选项
      * @param {Iterable<string>} [options.protectedIds] - 安全线不能裁的会话 id
+     * @param {boolean} [options.skipTrim] - 保护集合不可读时跳过裁剪（fail closed）
      * @returns {Promise<object>} 登记后的记录
      */
-    async register(worker, { protectedIds } = {}) {
+    async register(worker, { protectedIds, skipTrim = false } = {}) {
       return serialize((registry) => {
         const existing = registry.workers.find((item) => item.childId === worker.childId)
         // 同一子会话重复登记时更新而非追加：续聊会再次登记，不更新就会出现两条
@@ -230,7 +231,7 @@ export function createWorkerRegistry({
           lastActiveAt: typeof worker.lastActiveAt === 'number' ? worker.lastActiveAt : now,
         }
         registry.workers.push(record)
-        trimOverflow(registry, protectedIds)
+        if (!skipTrim) trimOverflow(registry, protectedIds)
         return record
       })
     },

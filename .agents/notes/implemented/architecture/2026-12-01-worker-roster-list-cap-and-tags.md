@@ -15,13 +15,13 @@ worker 是常驻根会话，派工登记表按项目记录续聊与归属。原�
 ## Decision
 
 - **50 降级为 `list_workers` 的输出上限**：默认 20、最大 50；`spawn_worker` 不再按数量拦截，`force` 删除。worker 可以超过 50 个。
-- **登记表安全线**：`maxWorkers` 提到 5000，是全局安全裁剪目标，不是产品上限。裁剪由 dispatcher 计算 `protectedIds`（挂 active 卡 ∪ 有活 agent ∪ 有 open turn（含用户下钻） ∪ 有 `retiredAt`），只裁最久未活跃且不受保护的记录并打日志；全受保护时宁可不裁。
+- **登记表安全线**：`maxWorkers` 提到 5000，是全局安全裁剪目标，不是产品上限。裁剪由 dispatcher 计算 `protectedIds`（挂 active 卡 ∪ 有活 agent ∪ 有 open turn（含用户下钻） ∪ 有 `retiredAt`），登记时再把本次新 `childId` 补进保护集，避免新记录成为唯一候选被自己裁掉；卡绑定走 `cardBindingsResolver`，只提供 `listCardBindings` 的装配同样受保护。保护集合任一来源读失败时 `skipTrim`（fail closed），不把空集当「没有保护对象」；只裁最久未活跃且不受保护的记录并打日志，全受保护时宁可不裁并告警。
 - **标签是 leader 的字段**：登记表记录 `tags: string[]`。自动标签只保留最近 3 条工作记录，格式 `card#<卡号>:<槽位> <标题>`；标题正文按 `min(30, 50 - 前缀 - 2)` 截断并补 `…`，长槽位标题自动变短；前缀本身 >50 的极端卡号跳过并 warning。同身份按 `card#<n>:<slot>` 替换标题，不按整串比较。
 - **不做自动 `kind:` / `ref:`**：`kind` 是卡片属性，复制到 worker 会重复、会过期；PR/issue 用可读的 `PR#150`/`issue#7` 手写，或先按卡号查卡。领域检索依赖 `list_cards({ kind })`（依赖项，不在本实现里）。
 - **手写标签**：`spawn_worker({ tags })` 与 `tag_worker({ add, remove })` 走同一套 normalize/validate；`card#` 的 add 拒绝、remove 允许；单条 ≤30 字符、手写合计 ≤50；超限报错并保留原标签。`tag_worker` 是 leader-only、不唤醒 worker，并校验 `parentSessionId` 归属。
 - **预算**：整个标签数组 ≤200 字符、UTF-8 ≤600 字节；写 tag 同时 touch `lastActiveAt`，避免刚写的映射被安全线优先裁掉。
 - **关卡自动打标**：`update_card` 关闭卡（done/archived）时，用更新前的 `slots` 与最终标题给每个绑定槽位写 card 标签；只给登记表里、且 `parentSessionId` 属于该卡项目 leader 的 worker 打标。非 worker/别项目 session 跳过并 warning；写失败只记 `update_card` 的 `warnings`，不阻断关卡。`detachSession` 归档路径不触发关卡打标。
-- **名册与翻页**：`list_workers` 支持 `tag`/`tagPrefix`/`sessionId`/`sort`/`cursor`/`includeRetired`；每行紧凑单行，60 行内塞进 12k，每行只显示最近一条 card 标签 + `+N`。`sort=registered` 用 keyset cursor 承诺连续两页不重不漏；`sort=recent` 不重复但可能跳过移动项。
+- **名册与翻页**：`list_workers` 支持 `tag`/`tagPrefix`/`sessionId`/`sort`/`cursor`/`includeRetired`；每行紧凑单行，60 行内塞进 12k，每行只显示最近一条 card 标签 + `+N`。`sort=registered` 用 keyset cursor 承诺连续两页不重不漏；`sort=recent` 不重复但可能跳过移动项。12k 截断按 renderer 回传的实际 `shown` 重算 `nextCursor`，不能沿用整页 limit 的位置。
 - **活性与冷恢复**：`lastActiveAt` 在内存累计、按会话最多每 5 秒 flush，旧记录回落到 `lastUsedAt`/`registeredAt`；排序用 `max(lastUsedAt, lastActiveAt)`，显示 `cold`。任何恢复/活 agent 出现都清 `retiredAt`。
 - **派工失败回滚**：出生标签在建会话前校验；登记失败按反向顺序清卡槽、撤销/推迟 present、dispose、清 owners/workerIds，不能让 spawn 回执成功却没有登记。
 - **GC 边界**：退休而非删除，`includeRetired` 找回；退休记录由 GC 的保留期清理，不由安全线裁。
@@ -51,4 +51,4 @@ worker 是常驻根会话，派工登记表按项目记录续聊与归属。原�
 
 ## Testing
 
-`tests/worker-tags.test.js` 覆盖规范化/标题公式/身份去重/预算；`tests/worker-registry.test.js` 覆盖 tags、`lastActiveAt`、3 条上限、安全线 protectedIds；`tests/dispatch.test.js` 覆盖 50 以上继续新建、spawn/tag_worker 同规则、tag/prefix/sessionId/cursor、登记失败回滚、用户下钻活性；`tests/list-workers.test.js` 覆盖紧凑渲染与 12k 截断；`tests/cards-tools.test.js` 覆盖关卡打标、最终标题、非 worker/别项目跳过、写失败 warning；`tests/tag-worker-tool.test.js` 覆盖工具契约。关键读数：50 个 worker 时 spawn 仍成功；第 4 条 card 标签挤掉最老；`sort=registered` 两页不重不漏；register 失败后无卡槽、无半成品、无 owners 残留。
+`tests/worker-tags.test.js` 覆盖规范化/标题公式/身份去重/预算与 ZWJ 字素簇截断；`tests/worker-registry.test.js` 覆盖 tags、`lastActiveAt`、3 条上限、安全线 protectedIds；`tests/dispatch.test.js` 覆盖 50 以上继续新建、spawn/tag_worker 同规则、tag/prefix/sessionId/cursor、登记失败回滚、用户下钻活性、新记录不裁、保护集合 fail closed、只给 listCardBindings 的卡保护与 12k 页边界；`tests/list-workers.test.js` 覆盖紧凑渲染与 12k 截断；`tests/cards-tools.test.js` 覆盖关卡打标、最终标题、非 worker/别项目跳过、写失败 warning；`tests/tag-worker-tool.test.js` 覆盖工具契约。关键读数：`maxWorkers:2` 加两条受保护旧记录时新 worker 仍在登记表；保护集合读失败时不裁任何记录；60 条 / limit 50 / 长卡标题下本页最后 `worker-49`、下一页第一条 `worker-48`；全量 `npm run check` 1638 pass / 17 skip。

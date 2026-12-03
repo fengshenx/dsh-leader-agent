@@ -806,17 +806,26 @@ export function createDispatcher({
       ? Math.min(limit, LIST_WORKERS_MAX_LIMIT)
       : LIST_WORKERS_DEFAULT_LIMIT
     const workersPage = pageRows.slice(0, effectiveLimit)
-    const nextCursor = pageRows.length > effectiveLimit
-      ? encodeListCursor({
-        sort,
-        at: workersPage.at(-1).sortAt,
-        sessionId: workersPage.at(-1).sessionId,
-      })
-      : undefined
+    /**
+     * 取「只渲染前 shown 条」时下一页的游标。
+     *
+     * 12k 截断会把 pageRows 尾部整块丢掉；游标必须落在真正渲染的最后一条，
+     * 不能继续用 limit 条的位置，否则中间记录永远不会出现在任何一页。
+     *
+     * @param {number} shown - 实际渲染条数
+     * @returns {string | undefined} 下一页游标
+     */
+    const cursorFor = (shown) => {
+      if (shown <= 0 || shown >= pageRows.length) return undefined
+      const last = pageRows[shown - 1]
+      return encodeListCursor({ sort, at: last.sortAt, sessionId: last.sessionId })
+    }
+    const nextCursor = pageRows.length > effectiveLimit ? cursorFor(effectiveLimit) : undefined
     return {
       workers: workersPage.map(({ sortAt: _sortAt, ...row }) => row),
       total,
       archivedKnown,
+      cursorFor,
       ...nextCursor === undefined ? {} : { nextCursor },
     }
   }
@@ -856,34 +865,45 @@ export function createDispatcher({
    * protected = 挂 active 卡 ∪ 有活 agent ∪ 有 open turn（含用户下钻） ∪ 有
    * `retiredAt` 的记录。`inflight` 只记 leader 派出的轮次，不能单独当「在跑」。
    *
-   * @returns {Promise<Set<string>>} 会话 id 集合
+   * 任何保护来源读失败都必须返回 null（fail closed）：空集合会被登记表理解成
+   * 「没有保护对象」，从而裁掉仍有活 agent / 挂卡的记录。
+   *
+   * @returns {Promise<Set<string> | null>} 会话 id 集合；保护集合不可读时为 null
    */
   async function collectProtectedWorkerIds() {
-    const ids = new Set()
-    if (workers === undefined || typeof workers.list !== 'function') return ids
-    let records
+    if (workers === undefined || typeof workers.list !== 'function') {
+      logger('dsh-leader-agent: 安全线缺少 worker 登记表，保护集合不可读，跳过裁剪')
+      return null
+    }
     try {
-      records = await workers.list()
-    } catch (error) {
-      logger(`dsh-leader-agent: 安全线读取 worker 登记表失败，本次不裁：${error instanceof Error ? error.message : String(error)}`)
-      return ids
-    }
-    const liveAgents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
-    for (const record of records) {
-      if (record.retiredAt !== undefined) ids.add(record.childId)
-      const session = typeof workerSessions.get === 'function' ? workerSessions.get(record.childId) : undefined
-      const agent = session?.agent
-        ?? (typeof liveAgents?.get === 'function' ? liveAgents.get(record.childId) : undefined)
-      if (agent !== undefined) ids.add(record.childId)
-    }
-    if (typeof cardBindingsBySession === 'function') {
-      const all = await cardBindingsBySession()
-      for (const [workerId, bindings] of all) {
-        if (bindings.some((binding) => binding.status === 'active')) ids.add(workerId)
+      const records = await workers.list()
+      const ids = new Set()
+      const liveAgents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+      for (const record of records) {
+        if (record.retiredAt !== undefined) ids.add(record.childId)
+        const session = typeof workerSessions.get === 'function' ? workerSessions.get(record.childId) : undefined
+        const agent = session?.agent
+          ?? (typeof liveAgents?.get === 'function' ? liveAgents.get(record.childId) : undefined)
+        if (agent !== undefined) ids.add(record.childId)
       }
+      // 复用名册的绑定读法，兼容只提供 listCardBindings 的装配；逐条读只在
+      // 没有批量读盘时才发生，且和名册一样受 resolver 的回落规则约束。
+      const bindingsFor = await cardBindingsResolver()
+      if (bindingsFor !== undefined) {
+        for (const record of records) {
+          const bindings = await bindingsFor(record.childId)
+          if (!Array.isArray(bindings)) {
+            throw new Error(`card bindings for ${record.childId} is not an array`)
+          }
+          if (bindings.some((binding) => binding.status === 'active')) ids.add(record.childId)
+        }
+      }
+      for (const workerId of openTurns.keys()) ids.add(workerId)
+      return ids
+    } catch (error) {
+      logger(`dsh-leader-agent: 安全线保护集合不可读，跳过裁剪：${error instanceof Error ? error.message : String(error)}`)
+      return null
     }
-    for (const workerId of openTurns.keys()) ids.add(workerId)
-    return ids
   }
 
   /**
@@ -1349,7 +1369,8 @@ export function createDispatcher({
       signal,
     })
     // 安全线的保护集合在派工前算好：登记表是纯存储层，自己读不到卡片/活 agent/
-    // open turn。超过 maxWorkers 时只裁不受保护的记录。
+    // open turn。超过 maxWorkers 时只裁不受保护的记录。新 childId 在 spawn 前
+    // 还不存在，必须等建完会话后再补进去；否则它会是唯一候选、被自己裁掉。
     const protectedIds = await collectProtectedWorkerIds()
     // 「呈现」（改名）推到绑定成功之后：改名会追加 `session/title` 事件、让会话
     // 在磁盘上 materialize，先做就没有东西可回滚了。
@@ -1393,6 +1414,10 @@ export function createDispatcher({
       },
     })
     // 登记先于绑卡/呈现：登记失败时还没有卡槽与半成品会话要回滚。
+    // 保护集合不可读时 skipTrim，不能把空集合当成「无保护」。
+    const protectedForRegister = protectedIds === null
+      ? null
+      : new Set(protectedIds).add(childId)
     try {
       await workers.register({
         childId: record.childId,
@@ -1405,7 +1430,7 @@ export function createDispatcher({
           agentOptions: { ...agentOptions },
           modelSource: modelChoice.source,
         },
-      }, { protectedIds })
+      }, protectedForRegister === null ? { skipTrim: true } : { protectedIds: protectedForRegister })
     } catch (error) {
       await rollbackSpawn(childId)
       throw new Error(`spawn_worker: worker 登记失败，已回滚：${error instanceof Error ? error.message : String(error)}`)

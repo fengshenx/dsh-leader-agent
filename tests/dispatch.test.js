@@ -12,6 +12,7 @@ import { createWorkerRegistry } from '../src/host/worker-registry.js'
 import { applyCardTag, applyManualTags } from '../src/host/worker-tags.js'
 import { createWorkerSessions } from '../src/host/worker-sessions.js'
 import { createSpawnWorkerTool } from '../src/host/tools/spawn-worker.js'
+import { renderWorkerList } from '../src/host/tools/list-workers.js'
 import { WORKER_STALL_SOURCE_KIND } from '../src/shared/worker-stall.js'
 import { WORKER_REPORT_SOURCE_KIND } from '../src/shared/worker-report.js'
 
@@ -2783,10 +2784,11 @@ test('listWorkers 在没派过工的项目里返回空名册', async () => {
     workers: fixture.workers,
     archivedSessionIds: () => [],
   })
-  assert.deepEqual(
-    await dispatcher.listWorkers({ parent: createParent('parent-1', fixture.delivered) }),
-    { workers: [], total: 0, archivedKnown: true },
-  )
+  const roster = await dispatcher.listWorkers({ parent: createParent('parent-1', fixture.delivered) })
+  assert.deepEqual(roster.workers, [])
+  assert.equal(roster.total, 0)
+  assert.equal(roster.archivedKnown, true)
+  assert.equal(typeof roster.cursorFor, 'function')
 })
 
 test('listWorkers 拒绝非 leader 与索引未就绪，避免把别人的 worker 列出去', async () => {
@@ -5545,22 +5547,173 @@ test('回滚的摘卡/删登记/销毁失败只记日志，最终仍抛原始错
   }
 })
 
-test('派工时把 active 卡绑定纳入安全线保护集合', async () => {
+test('只提供 listCardBindings 时，挂 active 卡的 worker 仍受安全线保护', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
   try {
+    const workers = createWorkerRegistry({ home, maxWorkers: 2 })
+    await workers.register({
+      childId: 'card-worker',
+      parentSessionId: 'parent-1',
+      name: '挂卡工',
+      registeredAt: 1,
+      lastActiveAt: 1,
+    })
+    await workers.register({
+      childId: 'idle-worker',
+      parentSessionId: 'parent-1',
+      name: '空闲工',
+      registeredAt: 2,
+      lastActiveAt: 2,
+    })
     const dispatcher = makeDispatcher({
       ctx: fixture.ctx,
       store: createNotificationStore({ home }),
-      workers: fixture.workers,
-      cardBindingsBySession: async () => new Map([['worker-x', [{ status: 'active' }]]]),
+      workers,
+      listCardBindings: async (sessionId) => (sessionId === 'card-worker'
+        ? [{ cardId: 'card-1', number: 1, title: '任务', status: 'active', slot: 'dev' }]
+        : []),
     })
     const record = await dispatcher.dispatch({
       parent: createParent('parent-1', fixture.delivered),
-      name: '工',
+      name: '新工',
       signal: new AbortController().signal,
     })
-    assert.equal(typeof record.childId, 'string')
+    assert.notEqual(await workers.get('card-worker'), undefined, '挂 active 卡的 worker 不能被裁')
+    assert.notEqual(await workers.get(record.childId), undefined, '新派出的 worker 不能被自己裁掉')
+    assert.equal(await workers.get('idle-worker'), undefined, '没有保护的最老记录应被裁')
+  } finally {
+  }
+})
+
+test('安全线不裁刚派出的 worker，卡槽不会指向登记表外的会话', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const logs = []
+  try {
+    const workers = createWorkerRegistry({ home, maxWorkers: 2, logger: (line) => logs.push(line) })
+    await workers.register({
+      childId: 'old-a',
+      parentSessionId: 'parent-1',
+      name: '老一',
+      retiredAt: 1,
+      registeredAt: 1,
+      lastActiveAt: 1,
+    })
+    await workers.register({
+      childId: 'old-b',
+      parentSessionId: 'parent-1',
+      name: '老二',
+      retiredAt: 1,
+      registeredAt: 2,
+      lastActiveAt: 2,
+    })
+    const cards = createCardStore({ home })
+    const card = await cards.create({ title: '任务', projectId: 'project-a' })
+    const dispatcher = makeDispatcher({
+      ctx: fixture.ctx,
+      store: createNotificationStore({ home }),
+      workers,
+      logger: (line) => logs.push(line),
+      bindCardSlot: (input) => cards.bindSlot(input),
+      getCard: (cardId) => cards.get(cardId),
+      resolveProject: async () => ({ id: 'project-a' }),
+    })
+    const record = await dispatcher.dispatch({
+      parent: createParent('parent-1', fixture.delivered),
+      name: '新工',
+      cardId: card.id,
+      slot: 'dev',
+      signal: new AbortController().signal,
+    })
+    assert.notEqual(await workers.get(record.childId), undefined, '新派出的 worker 必须留在登记表')
+    const boundSessionId = (await cards.get(card.id)).slots.dev.sessionId
+    assert.equal(boundSessionId, record.childId)
+    assert.notEqual(await workers.get(boundSessionId), undefined, '卡槽指向的 sessionId 必须在登记表里')
+    assert.ok(logs.some((line) => line.includes('受保护记录已超上限')), '全受保护越过安全线时要有明确告警')
+  } finally {
+  }
+})
+
+test('保护集合读取失败时 fail closed，跳过裁剪并保留全部记录', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const logs = []
+  try {
+    const base = createWorkerRegistry({ home, maxWorkers: 2 })
+    await base.register({ childId: 'old-a', parentSessionId: 'parent-1', name: '老一', registeredAt: 1, lastActiveAt: 1 })
+    await base.register({ childId: 'old-b', parentSessionId: 'parent-1', name: '老二', registeredAt: 2, lastActiveAt: 2 })
+    const workers = {
+      ...base,
+      async list() {
+        throw new Error('registry read failed')
+      },
+    }
+    const dispatcher = makeDispatcher({
+      ctx: fixture.ctx,
+      store: createNotificationStore({ home }),
+      workers,
+      logger: (line) => logs.push(line),
+    })
+    const record = await dispatcher.dispatch({
+      parent: createParent('parent-1', fixture.delivered),
+      name: '新工',
+      signal: new AbortController().signal,
+    })
+    assert.notEqual(await base.get('old-a'), undefined, '读不出保护集合时不能裁旧记录')
+    assert.notEqual(await base.get('old-b'), undefined)
+    assert.notEqual(await base.get(record.childId), undefined, '读不出保护集合时新记录也要保留')
+    assert.ok(logs.some((line) => line.includes('保护集合不可读，跳过裁剪')), 'fail closed 要有明确日志')
+    assert.equal(logs.some((line) => line.includes('本次不裁')), false, '不能一边说不裁一边裁')
+  } finally {
+  }
+})
+
+test('listWorkers 截断时 cursor 按实际渲染条数回退，不跳过中间记录', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  try {
+    const workers = createWorkerRegistry({ home })
+    const cards = Array.from({ length: 10 }, (_, cardIndex) => ({
+      cardId: `card-${cardIndex}`,
+      number: cardIndex + 1,
+      title: 'y'.repeat(200),
+      slot: 'dev',
+      status: 'active',
+    }))
+    for (let index = 0; index < 60; index += 1) {
+      await workers.register({
+        childId: `worker-${String(index).padStart(2, '0')}`,
+        parentSessionId: 'parent-1',
+        name: `工-${index}`,
+        tags: ['card#42:dev 实现登录页'],
+        lastUsedAt: index,
+        lastActiveAt: index,
+      })
+    }
+    const dispatcher = makeDispatcher({
+      ctx: fixture.ctx,
+      store: createNotificationStore({ home }),
+      workers,
+      listCardBindings: async () => cards,
+    })
+    const parent = createParent('parent-1', fixture.delivered)
+    const page = await dispatcher.listWorkers({ parent, limit: 50, sort: 'recent' })
+    let shown = 0
+    const text = renderWorkerList(page, { fullTags: true, onShown: (count) => { shown = count } })
+    const rendered = text.split('\n').filter((line) => line.startsWith('- worker「'))
+    assert.ok(rendered.length > 0 && rendered.length < page.workers.length, `本页应被 12k 截断，实际 ${rendered.length}`)
+    // 旧 renderer 没有 onShown，用实际行数继续验证下一边界；修好后两者一致。
+    const shownCount = shown === 0 ? rendered.length : shown
+    assert.equal(shownCount, rendered.length)
+    const last = rendered.at(-1).match(/会话 (worker-\d+)/)?.[1]
+    assert.equal(typeof last, 'string')
+    const cursor = typeof page.cursorFor === 'function' ? page.cursorFor(shownCount) : page.nextCursor
+    const next = await dispatcher.listWorkers({ parent, limit: 50, sort: 'recent', cursor })
+    assert.equal(typeof cursor, 'string')
+    const lastNumber = Number(last.slice('worker-'.length))
+    const nextNumber = Number(next.workers[0].sessionId.slice('worker-'.length))
+    assert.equal(Math.abs(nextNumber - lastNumber), 1, `下一页第一条应紧接本页最后一条 ${last}，实际 ${next.workers[0].sessionId}`)
   } finally {
   }
 })
