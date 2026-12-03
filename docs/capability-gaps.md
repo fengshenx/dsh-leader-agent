@@ -475,6 +475,12 @@ dsh 要求仓外事件必须带 `ignorable` 标记且不进读路径（`packages
 
 ---
 
+### 48. 交互元素的 `no-drag` 兜底只有 macOS 有
+
+**目标**：第三方插件把宿主控件钉进自己的窗口拖拽行后，那枚控件在 Windows 上仍可点。**实测**（宿主 `packages/client/web/src/base.css`）：宿主给交互元素的 `no-drag` 兜底写在 `html[data-platform='darwin']` 作用域内，而 `data-platform` 由 Electron preload 写成 `process.platform`（Windows 上是 `win32`），整条规则因此只在 macOS 生效；Windows 走原生标题条（`packages/client/ui-layout/src/client/AppFrame.module.css` 的 `.frame::before`），宿主自己用 `no-drag` 盒子从拖拽行里挖洞的做法同样只在 macOS 作用域内。**影响**：插件自建拖拽行时，钉在行里的宿主控件必须自己声明 `no-drag`——Electron 的 app-region 是几何区域不是层叠，压在行上的元素不声明就会被整行吞掉点击（决策见[笔记](../.agents/notes/implemented/bug-fix/2026-12-02-windows-tab-bar-right-toggle-no-drag.md)）。
+
+---
+
 ## 四、工具级（已验证可用，无缺口）
 
 表里的工具名反映实测当时的版本：项目注册表工具（`add_project` 等）与 `init_project` 已在后续版本删除，项目改由左栏区块操作、初始化改为纯 skill；这些行保留为宿主能力的实测证据。

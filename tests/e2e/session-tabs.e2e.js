@@ -288,6 +288,18 @@ test('项目会话标签栏：leader 标签与 worker 标签可切换、可关�
   const expandControl = page.locator('[data-sidebar-right-expand]:visible').first()
   const headerMenuButtons = page.locator('[class*="headerMenuButton"]')
   assert.equal(await headerMenuButtons.count(), 1, '会话头标题行原更多按钮应仍挂载，才能证明是隐藏而不是不存在')
+
+  // 右栏开关被本插件钉进标签栏这一行（拖拽行）。Electron 的 app-region 是几何
+  // 区域、不是层叠：压在拖拽行上的元素自己不声明 no-drag，点击会被整行吞掉。
+  // 宿主只在 macOS 给交互元素兜底 no-drag，Windows 走原生标题条没有这条兜底，
+  // 所以本插件钉进去的宿主控件必须自己声明。车道是浏览器、没有宿主那条 darwin
+  // 兜底，读到的就是本插件自己的声明：撤掉修复这行会从 no-drag 变回 none。
+  // app-region 决定命中而不是观感，所以这里读它的计算样式不算测样式。
+  const appRegionOf = async (locator) => locator.evaluate(
+    (element) => getComputedStyle(element).getPropertyValue('-webkit-app-region').trim(),
+  )
+  assert.equal(await appRegionOf(bar.first()), 'drag', '标签栏这一行是窗口拖拽区')
+  assert.equal(await appRegionOf(expandControl), 'no-drag', '钉在拖拽行里的宿主右栏开关必须自己声明 no-drag')
   assert.equal(
     await page.locator('[class*="headerMenuButton"]:visible').count(),
     0,
