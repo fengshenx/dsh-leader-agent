@@ -53,7 +53,8 @@ test('spawn_worker 接受 tags、不再声明 force', () => {
   assert.match(tool.description, /出生标签/)
 })
 
-test('createBundleTools 注册 update_worker', () => {
-  const tool = createBundleTools({ dispatcher: {} }).find((candidate) => candidate.name === 'update_worker')
-  assert.notEqual(tool, undefined)
+test('createBundleTools 注册 update_worker，旧 tag_worker 不再存在', () => {
+  const names = createBundleTools({ dispatcher: {} }).map((candidate) => candidate.name)
+  assert.ok(names.includes('update_worker'))
+  assert.ok(!names.includes('tag_worker'), '旧工具不能静默映射到 update_worker')
 })

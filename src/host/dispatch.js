@@ -56,6 +56,7 @@ import {
 import { readWorkerTaskSource } from '../shared/worker-task.js'
 import { loadSlotTemplates } from './slots/slot-templates.js'
 import { applyManualTags } from './worker-tags.js'
+import { normalizeWorkerName } from './worker-name.js'
 import { leaderModelSelection, liveModelSelection, normalizeModelSelection, resolveWorkerModel } from './worker-model.js'
 
 /**
@@ -972,7 +973,7 @@ export function createDispatcher({
     if (worker.parentSessionId !== parent.id) {
       throw new Error('update_worker: 该 worker 是别的会话派的，不能跨会话改它')
     }
-    const displayName = name === undefined ? undefined : name.trim()
+    const displayName = name === undefined ? undefined : normalizeWorkerName(name)
     const updated = await workers.updateWorker(sessionId, {
       ...displayName === undefined ? {} : { name: displayName },
       add,
@@ -981,6 +982,10 @@ export function createDispatcher({
     if (updated === undefined) {
       throw new Error(`update_worker: 没有会话 ${sessionId} 的派工记录，无法更新`)
     }
+    const owned = owners.get(sessionId)
+    if (owned !== undefined) owned.name = updated.name
+    const running = inflight.get(sessionId)
+    if (running !== undefined) running.name = updated.name
     // 名字的登记表真源已经落盘；标题只是呈现，冷 worker 不为改名唤醒。
     if (displayName !== undefined
       && typeof workerSessions.get === 'function'
@@ -1111,6 +1116,7 @@ export function createDispatcher({
       pending: 'message_worker: 项目注册表尚未读出，无法确认 leader 身份，暂不能给 worker 发消息',
       refused: 'message_worker: 只有项目 leader 能给 worker 发消息——这个会话已不是任何项目的 leader（换下的 leader 降级为项目里的普通会话）',
     })
+    const renamedTo = name === undefined ? undefined : normalizeWorkerName(name)
     // 卡门禁：在跑的 worker 也不能被拉去干别的卡，否则同一条会话会把两卡的
     // 产物混在一起。返回的 active 绑定同时用来判断这次是不是换了角色（换卡/换槽位）。
     const activeBindings = await assertCardGateOpen(sessionId, cardId)
@@ -1123,7 +1129,7 @@ export function createDispatcher({
     if (worker.parentSessionId !== parent.id) {
       throw new Error('message_worker: 该 worker 是别的会话派的，不能跨会话给它发消息')
     }
-    const displayName = name ?? (typeof worker.name === 'string' ? worker.name : sessionId)
+    const displayName = renamedTo ?? (typeof worker.name === 'string' ? worker.name : sessionId)
     // 复用承接新角色时，槽位默认模型要像派工那样生效：卡门禁拿到的绑定给出本次
     // 槽位，与登记表里的上次指派比对。同卡同槽续聊不重置——否则 leader 显式换过
     // 的 route 会被下一条追问悄悄改回默认。
@@ -1200,7 +1206,7 @@ export function createDispatcher({
       delivered = await workerSessions.send({
         sessionId,
         text: message,
-        name,
+        name: renamedTo,
         parentSessionId: parent.id,
         messageId,
         signal,
@@ -1253,9 +1259,12 @@ export function createDispatcher({
     } catch (error) {
       logger(`dsh-leader-agent: worker ${sessionId} 的最后使用时刻落盘失败：${error instanceof Error ? error.message : String(error)}`)
     }
-    if (name !== undefined) {
+    if (renamedTo !== undefined) {
       try {
-        await workers.rename(sessionId, name)
+        await workers.rename(sessionId, renamedTo)
+        const owned = owners.get(sessionId)
+        if (owned !== undefined) owned.name = renamedTo
+        record.name = renamedTo
       } catch (error) {
         // 消息已经投进 worker 了，改名落盘失败不该让调用方以为投递失败。
         logger(`dsh-leader-agent: worker ${sessionId} 登记表改名失败：${error instanceof Error ? error.message : String(error)}`)
@@ -1356,6 +1365,7 @@ export function createDispatcher({
    * @returns {Promise<object>} 派工记录
    */
   async function dispatch({ parent, name, cardId, slot, tags, model, effort, signal }) {
+    const normalizedName = normalizeWorkerName(name)
     // 绑定参数成对出现：只给一半会让调用方以为绑上了，实际什么都没发生。
     if ((cardId === undefined) !== (slot === undefined)) {
       throw new Error('spawn_worker: cardId 与 slot 必须成对传入（要绑卡就两者都给，不绑就都不给）')
@@ -1409,7 +1419,7 @@ export function createDispatcher({
     // worker 在后台跑，需要审批的调用没人应答。
     const { sessionId: childId, permission } = await workerSessions.spawn({
       cwd,
-      name,
+      name: normalizedName,
       signal,
       permissionFrom: parent.session,
       deferPresentation: true,
@@ -1420,7 +1430,7 @@ export function createDispatcher({
       childId,
       parentSessionId: parent.id,
       parent,
-      name,
+      name: normalizedName,
       tags: birthTags,
       startedAt: Date.now(),
       // worker 以什么权限跑要跟着派工结果回去：继承到完全权限时，用户在派工
@@ -1435,7 +1445,7 @@ export function createDispatcher({
     // 先记本进程归属，再落登记表：落盘失败时同轮投递仍然可用（见 `owners`）。
     owners.set(childId, {
       parentSessionId: parent.id,
-      name,
+      name: normalizedName,
       assignment: { cardId: cardId ?? null, slot: slot ?? null },
       ...agentOptions === undefined ? {} : {
         model: `${agentOptions.provider}/${agentOptions.model}`,
@@ -1452,7 +1462,7 @@ export function createDispatcher({
       await workers.register({
         childId: record.childId,
         parentSessionId: parent.id,
-        name,
+        name: normalizedName,
         tags: birthTags,
         // 记下派工时的指派：续聊复用换卡/换槽位时，要靠它判断是不是新角色。
         assignment: { cardId: cardId ?? null, slot: slot ?? null },
@@ -1480,7 +1490,7 @@ export function createDispatcher({
       }
     }
     try {
-      workerSessions.present(childId, { name })
+      workerSessions.present(childId, { name: normalizedName })
     } catch (error) {
       await rollbackSpawn(childId)
       throw error
@@ -1545,7 +1555,7 @@ export function createDispatcher({
       if (disposed.has(sessionId)) continue
       items.push({
         sessionId,
-        name: record.name ?? sessionId,
+        name: byId.get(sessionId)?.name ?? record.name ?? sessionId,
         parentSessionId: record.parentSessionId,
         parentAgent: record.parent,
         runStartedAt: record.startedAt,

@@ -12,6 +12,7 @@
  */
 
 import { isValidSlotName } from '../slots/slot-templates.js'
+import { normalizeWorkerName } from '../worker-name.js'
 
 /**
  * 把 worker 的权限写成给 leader 看的一段文案（多行时按行拼）。
@@ -194,6 +195,7 @@ export function createSpawnWorkerTool({ dispatcher }) {
           throw new Error('spawn_worker: tags 必须是字符串数组')
         }
       }
+      const name = normalizeWorkerName(input.name)
       const model = typeof input.model === 'string' && input.model.trim() !== '' ? input.model.trim() : undefined
       const effort = typeof input.effort === 'string' && input.effort.trim() !== '' ? input.effort.trim() : undefined
       const parent = exec.agent
@@ -202,7 +204,7 @@ export function createSpawnWorkerTool({ dispatcher }) {
       }
       const record = await dispatcher.dispatch({
         parent,
-        name: input.name.trim(),
+        name,
         ...input.cardId === undefined ? {} : { cardId: input.cardId.trim() },
         ...input.slot === undefined ? {} : { slot: input.slot.trim() },
         ...model === undefined ? {} : { model },

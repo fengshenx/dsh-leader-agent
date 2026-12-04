@@ -364,6 +364,32 @@ test('addCardTag：自动路径也拒绝超字节总量，不静默写入', asyn
   assert.deepEqual((await registry.get('child-1')).tags, ['x'.repeat(30)])
 })
 
+test('updateWorker/rename：只改名不动 lastActiveAt/retiredAt，带标签才 touch', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home })
+  await registry.register({
+    childId: 'child-1',
+    parentSessionId: 'parent-1',
+    name: '旧名',
+    lastActiveAt: 111,
+    retiredAt: 222,
+  })
+
+  const renamed = await registry.rename('child-1', '改名一')
+  assert.equal(renamed.name, '改名一')
+  assert.equal((await registry.get('child-1')).lastActiveAt, 111)
+  assert.equal((await registry.get('child-1')).retiredAt, 222)
+
+  await registry.updateWorker('child-1', { name: '改名二', add: [], remove: [] }, 333)
+  assert.equal((await registry.get('child-1')).name, '改名二')
+  assert.equal((await registry.get('child-1')).lastActiveAt, 111, '只改名不能 touch')
+  assert.equal((await registry.get('child-1')).retiredAt, 222, '只改名不能清退休')
+
+  await registry.updateWorker('child-1', { add: ['auth'] }, 444)
+  assert.equal((await registry.get('child-1')).lastActiveAt, 444, '改标签才 touch')
+  assert.equal((await registry.get('child-1')).retiredAt, undefined, '改标签才清退休')
+})
+
 test('updateTags：原子增删、拒绝 card#、越界报错', async () => {
   const home = await makeTempDir('dsh-leader-agent-registry-')
   const registry = createWorkerRegistry({ home })

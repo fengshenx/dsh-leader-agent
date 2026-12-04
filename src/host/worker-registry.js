@@ -474,7 +474,7 @@ export function createWorkerRegistry({
      * 一次改 worker 的显示名与手写标签。
      *
      * 同一次串行写里先校验标签、再写名字：标签非法时整次拒绝，名字也不会被改掉。
-     * 写标签同时 touch `lastActiveAt`，并清掉退休标记。
+     * 只有 add/remove 非空才 touch `lastActiveAt` 并清退休标记；只改名不动生命周期。
      *
      * @param {string} childId - worker 会话 id
      * @param {{ name?: string, add?: string[], remove?: string[] }} change - 名字与标签变更
@@ -485,11 +485,19 @@ export function createWorkerRegistry({
       return serializeDeferredWrite(async (registry, flush) => {
         const existing = registry.workers.find((item) => item.childId === childId)
         if (existing === undefined) return undefined
-        const { tags } = applyManualTags(existing.tags, { add, remove })
+        const hasTagChange = (Array.isArray(add) && add.length > 0)
+          || (Array.isArray(remove) && remove.length > 0)
+        const tags = hasTagChange
+          ? applyManualTags(existing.tags, { add, remove }).tags
+          : existing.tags
         if (typeof name === 'string' && name !== '') existing.name = name
         existing.tags = tags
-        existing.lastActiveAt = at
-        delete existing.retiredAt
+        // 只改名是展示层操作，不能把冷 worker 变最近活跃，也不能让退休 worker
+        // 重新出现在默认名册；只有真的改标签才 touch 活性并清退休标记。
+        if (hasTagChange) {
+          existing.lastActiveAt = at
+          delete existing.retiredAt
+        }
         await flush()
         return { name: existing.name, tags }
       })

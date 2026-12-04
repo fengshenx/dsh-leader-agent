@@ -594,7 +594,9 @@ async function tagClosedCard({ card, slots, project, workers, isWorkerSession, l
       warnings.push(`worker ${sessionId} 不属于这张卡所在项目，未给它打工作标签。`)
       continue
     }
-    const label = record.name ?? sessionId
+    const workerName = record.name ?? sessionId
+    // 名字允许重名；带上 sessionId 才能让 leader 在两条同名 worker 的 warning 里定位。
+    const label = workerName === sessionId ? sessionId : `${workerName}（${sessionId}）`
     const formatted = formatCardTag({ number: card.number, slot, title: card.title })
     if (formatted.ok === false) {
       warnings.push(`worker ${label} 的工作标签生成失败：${formatted.reason}`)

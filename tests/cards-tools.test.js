@@ -1854,7 +1854,7 @@ test('关卡打标：无项目 leader、无派工记录、旧标签被挤掉都�
       slots: { dev: { sessionId: 'worker-1' } },
     }, exec)).card
     const result2 = await tools.update_card.execute({ id: second.id, status: 'done' }, exec)
-    assert.ok(result2.warnings.some((warning) => warning.includes('测试工') && warning.includes('旧 card 标签被挤掉') && warning.includes('字形簇 /') && warning.includes('字节') && warning.includes('预算 200 字形簇 / 600 字节')))
+    assert.ok(result2.warnings.some((warning) => warning.includes('测试工（worker-1）') && warning.includes('旧 card 标签被挤掉') && warning.includes('字形簇 /') && warning.includes('字节') && warning.includes('预算 200 字形簇 / 600 字节')))
   } finally {
     await rm(home, { recursive: true, force: true })
   }

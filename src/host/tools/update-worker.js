@@ -9,6 +9,8 @@
  * @module dsh-leader-agent/host/tools/update-worker
  */
 
+import { normalizeWorkerName } from '../worker-name.js'
+
 /**
  * 创建 `update_worker` 工具定义。
  *
@@ -82,6 +84,7 @@ export function createUpdateWorkerTool({ dispatcher }) {
           }
         }
       }
+      const name = input.name === undefined ? undefined : normalizeWorkerName(input.name)
       const add = Array.isArray(input.add) ? input.add : []
       const remove = Array.isArray(input.remove) ? input.remove : []
       if (input.name === undefined && add.length === 0 && remove.length === 0) {
@@ -90,7 +93,7 @@ export function createUpdateWorkerTool({ dispatcher }) {
       return await dispatcher.updateWorker({
         parent,
         sessionId: input.sessionId.trim(),
-        ...input.name === undefined ? {} : { name: input.name.trim() },
+        ...name === undefined ? {} : { name },
         add,
         remove,
       })

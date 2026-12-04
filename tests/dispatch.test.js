@@ -4453,6 +4453,8 @@ test('长时间没有回报：注入一条后台巡查提醒，带卡与可照�
   })
   bound = true
   const childId = fixture.spawned.at(-1).sessionId
+  // 在飞记录里保存的是 spawn 时的名字；巡查必须按 sessionId 读当前登记名。
+  await fixture.workers.rename(childId, '长活改名')
   const at = Date.now() + 15 * 60 * 1000
   assert.equal(await dispatcher.scanStalled(at), 1)
   await waitFor(() => fixture.delivered.length === 1)
@@ -4462,8 +4464,8 @@ test('长时间没有回报：注入一条后台巡查提醒，带卡与可照�
   assert.equal(message.source.stall.childSessionId, childId)
   assert.equal(typeof message.source.stall.runStartedAt, 'number')
   const text = message.content[0].text
-  assert.match(text, /^【后台巡查】例行检查：worker「长活」已连续 15 分钟没有回报/)
-  assert.match(text, /worker「长活」/)
+  assert.match(text, /^【后台巡查】例行检查：worker「长活改名」已连续 15 分钟没有回报/)
+  assert.match(text, /worker「长活改名」/)
   assert.match(text, /#7 修 auth 超时（槽位 dev）/)
   assert.doesNotMatch(text, /#8 已完成的卡/)
   assert.match(text, new RegExp(`read_worker_session\\(\\{ sessionId: "${childId}", turns: 3 \\}\\)`))
@@ -5301,7 +5303,15 @@ test('spawn_worker 的出生标签与 update_worker 走同一套规则', async (
       }),
       /card#/,
     )
-    // 坏标签在建会话前就拒绝，不能留下一个等消息的 worker。
+    await assert.rejects(
+      () => dispatcher.dispatch({
+        parent,
+        name: 'a\nb',
+        signal: new AbortController().signal,
+      }),
+      /控制字符/,
+    )
+    // 坏标签/坏名字在建会话前就拒绝，不能留下一个等消息的 worker。
     assert.equal(fixture.spawned.length, 1)
 
     const updated = await dispatcher.updateWorker({ parent, sessionId: record.childId, add: ['video'] })
@@ -5316,12 +5326,17 @@ test('spawn_worker 的出生标签与 update_worker 走同一套规则', async (
     assert.equal(renamed.name, '新名字')
     assert.equal((await fixture.workers.get(record.childId)).name, '新名字')
     assert.equal(fixture.titles.get(record.childId), '新名字')
+    const beforeNameOnly = await fixture.workers.get(record.childId)
+    await dispatcher.updateWorker({ parent, sessionId: record.childId, name: '只改名' })
+    const afterNameOnly = await fixture.workers.get(record.childId)
+    assert.equal(afterNameOnly.lastActiveAt, beforeNameOnly.lastActiveAt, '只改名不能 touch lastActiveAt')
+    assert.equal(afterNameOnly.retiredAt, beforeNameOnly.retiredAt, '只改名不能改退休状态')
     // 标签非法时整次拒绝，名字也不能被改掉。
     await assert.rejects(
       () => dispatcher.updateWorker({ parent, sessionId: record.childId, name: '不该改', add: ['card#999:dev 假卡'] }),
       /card#/,
     )
-    assert.equal((await fixture.workers.get(record.childId)).name, '新名字')
+    assert.equal((await fixture.workers.get(record.childId)).name, '只改名')
     await assert.rejects(
       () => dispatcher.updateWorker({ parent, sessionId: record.childId }),
       /至少给 name、add 或 remove/,
