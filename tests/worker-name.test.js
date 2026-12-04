@@ -12,8 +12,11 @@ test('normalizeWorkerName：trim、折叠内部空白并保留单行', () => {
 })
 
 test('normalizeWorkerName：拒绝控制字符、空名字与超长名字', () => {
-  for (const name of ['a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', 'a\u0085b']) {
-    assert.throws(() => normalizeWorkerName(name), /控制字符/)
+  for (const name of [
+    'a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', 'a\u0085b',
+    'a\n', 'a\r', 'a\u2028', 'a\u2029', '\na', 'a\x0b', 'a\f',
+  ]) {
+    assert.throws(() => normalizeWorkerName(name), /控制字符/, JSON.stringify(name))
   }
   for (const name of ['   ', '\u3000', '']) {
     assert.throws(() => normalizeWorkerName(name), /不能为空/)

@@ -5,7 +5,7 @@ import { createSpawnWorkerTool } from '../src/host/tools/spawn-worker.js'
 import { createUpdateWorkerTool } from '../src/host/tools/update-worker.js'
 
 const EXEC = { agent: { id: 'leader-1' }, signal: new AbortController().signal }
-const INVALID_NAMES = ['a\nb', 'a\rb', 'x'.repeat(1000), '   ', '\u2003']
+const INVALID_NAMES = ['a\nb', 'a\rb', 'a\n', 'a\u2028', 'x'.repeat(1000), '   ', '\u2003']
 
 function createFakeTools() {
   return {

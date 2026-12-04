@@ -46,9 +46,11 @@ function hasControlChars(text) {
  */
 export function normalizeWorkerName(value) {
   if (typeof value !== 'string') throw new Error('worker 名字必须是字符串')
+  // 先查原文再 trim：trim 会移除首尾的换行/回车/行段分隔符，先 trim 会把它们
+  // 静默吃掉，与「一律拒绝」的规则矛盾。tab 在 hasControlChars 里跳过。
+  if (hasControlChars(value)) throw new Error('worker 名字不能包含控制字符、换行或行/段分隔符')
   const trimmed = value.trim()
   if (trimmed === '') throw new Error('worker 名字不能为空')
-  if (hasControlChars(trimmed)) throw new Error('worker 名字不能包含控制字符、换行或行/段分隔符')
   const collapsed = trimmed.replaceAll('\t', ' ').replace(EXPLICIT_SPACES, ' ')
   if (collapsed === '') throw new Error('worker 名字不能为空')
   const length = charLength(collapsed)
