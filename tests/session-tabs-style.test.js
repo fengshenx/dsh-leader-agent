@@ -71,7 +71,7 @@ const css = readStyleText().replace(/\/\*[\s\S]*?\*\//g, '')
 
 test('样式文本能被读出规则（读不出会让下面几条用例空转）', () => {
   assert.match(css, /\.dsh-leader-agent-tabs \{/, '找不到标签栏自己的规则')
-  assert.match(css, /\[data-sidebar-right-expand\] \{/, '找不到钉住宿主右栏开关的规则')
+  assert.match(css, /\[data-dsh-leader-agent-tabs-column\] \[data-sidebar-right-expand\] \{/, '找不到带 column 作用域的右栏开关规则')
 })
 
 test('标签栏整条是窗口拖拽区', () => {
@@ -79,11 +79,19 @@ test('标签栏整条是窗口拖拽区', () => {
   assert.equal(declarations['-webkit-app-region'], 'drag', '标签栏必须是拖拽区，否则拖不动窗口')
 })
 
+test('作用域前缀是选择器的一部分，去掉后读不到规则', () => {
+  // 只匹配尾串会让「前缀被删、规则退化成全局」仍然全绿；这里把前缀剥掉，
+  // 断言按完整选择器读取会失败，锁住作用域契约本身。
+  const scoped = '[data-dsh-leader-agent-tabs-column] [data-sidebar-right-expand] {'
+  const unscoped = css.replace(scoped, '[data-sidebar-right-expand] {')
+  assert.throws(() => declarationsOf(unscoped, scoped), /没有 .* 规则/)
+})
+
 test('钉进拖拽行的宿主右栏开关自己声明 no-drag', () => {
   // Electron 的 app-region 是几何区域、不是层叠：压在拖拽行上的元素自己不声明
   // no-drag 就会连点击一起被整行吞掉。宿主只在 macOS 给交互元素兜底 no-drag，
   // Windows 走原生标题条没有这条兜底，所以本插件钉进去的宿主控件必须自己挖洞。
-  const declarations = declarationsOf(css, '[data-sidebar-right-expand] {')
+  const declarations = declarationsOf(css, '[data-dsh-leader-agent-tabs-column] [data-sidebar-right-expand] {')
   assert.equal(declarations.position, 'fixed', '这枚开关靠 fixed 钉到标签栏这一行')
   assert.equal(declarations['-webkit-app-region'], 'no-drag', '钉在拖拽行里的宿主开关必须自己声明 no-drag')
 })

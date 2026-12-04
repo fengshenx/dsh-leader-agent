@@ -300,6 +300,11 @@ test('项目会话标签栏：leader 标签与 worker 标签可切换、可关�
   )
   assert.equal(await appRegionOf(bar.first()), 'drag', '标签栏这一行是窗口拖拽区')
   assert.equal(await appRegionOf(expandControl), 'no-drag', '钉在拖拽行里的宿主右栏开关必须自己声明 no-drag')
+  const expandInsideColumn = await expandControl.evaluate(
+    (element) => element.closest('[data-dsh-leader-agent-tabs-column]') !== null,
+  )
+  console.log(`[e2e] 右栏开关在标签栏 column 内 ${expandInsideColumn}`)
+  assert.equal(expandInsideColumn, true, '右栏开关必须在本插件的标签栏 column 内')
   assert.equal(
     await page.locator('[class*="headerMenuButton"]:visible').count(),
     0,
