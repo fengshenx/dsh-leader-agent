@@ -78,12 +78,12 @@ test('renderWorkerList：includeRetired 时表头写含退休记录', () => {
   assert.doesNotMatch(text, /未归档/)
 })
 
-test('renderWorkerList：sessionId 单查时 fullTags 显示全部标签', () => {
+test('renderWorkerList：每行默认显示全部标签', () => {
   const text = renderText({
     workers: [worker({ tags: ['auth', 'video', 'card#42:dev 实现登录页'] })],
     archivedKnown: true,
-  }, { fullTags: true })
-  assert.match(text, /标签 auth、video、card#42:dev 实现登录页/)
+  })
+  assert.match(text, /标签 card#42:dev 实现登录页、video、auth/)
   assert.doesNotMatch(text, /\+2/)
 })
 
@@ -252,7 +252,7 @@ test('renderWorkerList：未知模型来源不编', () => {
   assert.doesNotMatch(text, /来自/)
 })
 
-test('renderWorkerList：标签超出 160 字符预算时显示最新几条 + +N', () => {
+test('renderWorkerList：标签多达 200 字符也整行显示，不再按 160 截断', () => {
   const tags = [
     'a'.repeat(30),
     'b'.repeat(30),
@@ -262,6 +262,7 @@ test('renderWorkerList：标签超出 160 字符预算时显示最新几条 + +N
     'card#42:dev 实现登录页',
   ]
   const text = renderText({ workers: [worker({ tags })], archivedKnown: true })
-  assert.match(text, /\+1/)
-  assert.doesNotMatch(text, /a{30}/)
+  assert.match(text, /a{30}/)
+  assert.match(text, /card#42:dev 实现登录页/)
+  assert.doesNotMatch(text, /\+\d/)
 })

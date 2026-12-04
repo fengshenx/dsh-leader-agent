@@ -2,8 +2,8 @@
  * `list_workers` 工具：列本项目可用的 worker 会话，以及模型、状态、标签与挂卡。
  *
  * 输出是给 leader 读的**紧凑单行名册**：50 行要能塞进 12k 字符上限，所以不再
- * 逐字段多行展开。每行按预算显示尽可能多的标签（最新在前），超出 160 字符时
- * 用 `+N` 标出剩余条数；完整标签用 `list_workers({ sessionId })` 查。
+ * 逐字段多行展开。每行显示该 worker 的全部标签（最新在前）；整张名册仍受
+ * 12k 上限，超出时整块丢行并给 `nextCursor`。
  *
  * 只读：不唤醒 worker、不产生模型调用，也不改任何落盘状态。
  *
@@ -11,7 +11,6 @@
  */
 
 import { clipText, truncationMarker } from '../../shared/truncate.js'
-import { charLength } from '../worker-tags.js'
 
 /** 默认列出多少个 worker：覆盖常见项目，又不至于把名册撑满 leader 上下文。 */
 const DEFAULT_LIMIT = 20
@@ -20,8 +19,6 @@ const MAX_LIMIT = 50
 /** 名字与卡标题是 leader 自造输入（只校验非空），渲染时按上限截断。 */
 const NAME_LIMIT = 80
 const CARD_TITLE_LIMIT = 80
-/** 每行标签的显示预算（字符）；超出时显示最新几条 + `+N`。 */
-const TAG_LIMIT = 160
 /** 整张名册的硬上限：50 行紧凑单行 + 尾部提示要能塞进去。 */
 const OUTPUT_LIMIT = 12_000
 /** 「在跑」口径是固定尾部提示：整块丢 worker 条目时不能被切掉。 */
@@ -43,40 +40,26 @@ function describeSource(source) {
 
 
 /**
- * 渲染一行的标签：最新在前，按字符预算尽量多显示，剩余条数用 `+N` 标出。
+ * 渲染一行的标签：最新在前，全部显示。
  *
- * 只显示最近一条 card 标签会把能力标签藏起来；但全部展开又可能撑爆 12k。这里
- * 按 TAG_LIMIT 选整条标签，不切半条；`sessionId` 单查时显示全部。
+ * 一个 worker 的标签数组本身已有 200 字形簇总预算，不需要再按行截断；行内截断
+ * 会把能力标签藏起来，和「标签是检索入口」相反。整张名册的 12k 上限在
+ * `renderWorkerList` 里按整行丢，不切标签。
  *
  * @param {string[]} tags - 标签数组（旧→新）
- * @param {object} [options] - 选项
- * @param {boolean} [options.fullTags] - 是否显示全部
  * @returns {string} 标签文本
  */
-function renderTags(tags, { fullTags = false } = {}) {
-  if (fullTags) return tags.join('、')
-  const ordered = [...tags].reverse()
-  const shown = []
-  let used = 0
-  for (const tag of ordered) {
-    const next = shown.length === 0 ? charLength(tag) : used + 1 + charLength(tag)
-    if (shown.length > 0 && next > TAG_LIMIT) break
-    shown.push(tag)
-    used = next
-  }
-  const suffix = shown.length < tags.length ? ` +${tags.length - shown.length}` : ''
-  return `${shown.join('、')}${suffix}`
+function renderTags(tags) {
+  return [...tags].reverse().join('、')
 }
 
 /**
  * 渲染一个 worker 的紧凑单行。
  *
  * @param {object} worker - 名册条目
- * @param {object} [options] - 选项
- * @param {boolean} [options.fullTags] - 是否显示全部标签（按 sessionId 单查时）
  * @returns {string} 一行文本
  */
-function renderWorker(worker, { fullTags = false } = {}) {
+function renderWorker(worker) {
   const name = clipText(worker.name, NAME_LIMIT, '；名字在派工时设置')
   const parts = [`- worker「${name}」 会话 ${worker.sessionId}`]
   const model = worker.model === undefined
@@ -101,7 +84,7 @@ function renderWorker(worker, { fullTags = false } = {}) {
   parts.push(active === used ? `活跃 ${active}` : `活跃 ${active}；最后使用 ${used}`)
   const tags = Array.isArray(worker.tags) ? worker.tags : []
   if (tags.length > 0) {
-    parts.push(`标签 ${renderTags(tags, { fullTags })}`)
+    parts.push(`标签 ${renderTags(tags)}`)
   }
   if (worker.cards.length > 0) {
     parts.push(`挂卡 ${worker.cards.map((card) => (
@@ -119,11 +102,9 @@ function renderWorker(worker, { fullTags = false } = {}) {
  *
  * @param {object} roster - 名册
  * @param {{ workers: object[], total?: number, archivedKnown: boolean, nextCursor?: string, cursorFor?: (shown: number) => string | undefined, includeRetired?: boolean, sort?: string }} roster.data - 字段
- * @param {object} [options] - 选项
- * @param {boolean} [options.fullTags] - 是否显示全部标签
  * @returns {{ text: string, shown: number, nextCursor: string | undefined }} 文本、实际条数与下一页游标
  */
-export function renderWorkerList(roster, { fullTags = false } = {}) {
+export function renderWorkerList(roster) {
   const {
     workers,
     total = workers.length,
@@ -151,7 +132,7 @@ export function renderWorkerList(roster, { fullTags = false } = {}) {
       RUNNING_NOTE,
     ].filter((line) => line !== undefined)
   }
-  const blocks = workers.map((worker) => renderWorker(worker, { fullTags }))
+  const blocks = workers.map((worker) => renderWorker(worker))
   const full = [headerFor(workers.length), ...blocks, ...tailFor(workers.length)].join('\n')
   if (full.length <= OUTPUT_LIMIT) {
     return { text: full, shown: workers.length, nextCursor }
@@ -189,7 +170,7 @@ export function createListWorkersTool({ dispatcher }) {
   return {
     name: 'list_workers',
     description:
-      '列出本项目里由你派出的 worker 会话：会话 id、名字、当前模型与 effort、运行状态、最后活跃、标签与挂着的卡。按最近活跃排序；标签按行内预算显示最新几条，可用 tag/tagPrefix 过滤，sessionId 单查完整标签，sort=registered + cursor 稳定翻页。只读，不唤醒 worker、不产生模型调用。「在跑」只统计你派出的轮次，人下钻聊的那一轮不算。',
+      '列出本项目里由你派出的 worker 会话：会话 id、名字、当前模型与 effort、运行状态、最后活跃、标签与挂着的卡。按最近活跃排序；每行显示全部标签，可用 tag/tagPrefix 过滤，sessionId 单查单条，sort=registered + cursor 稳定翻页。只读，不唤醒 worker、不产生模型调用。「在跑」只统计你派出的轮次，人下钻聊的那一轮不算。',
     parameters: {
       type: 'object',
       properties: {
@@ -209,7 +190,7 @@ export function createListWorkersTool({ dispatcher }) {
         },
         sessionId: {
           type: 'string',
-          description: '可选：只列这一条，并显示完整标签（不受每行 +N 截断）。',
+          description: '可选：只列这一条。',
         },
         sort: {
           type: 'string',
@@ -259,7 +240,7 @@ export function createListWorkersTool({ dispatcher }) {
         ...args?.includeRetired === undefined ? {} : { includeRetired: args.includeRetired === true },
         sort,
       })
-      return renderWorkerList(result, { fullTags: args?.sessionId !== undefined }).text
+      return renderWorkerList(result).text
     },
   }
 }
