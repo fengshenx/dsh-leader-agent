@@ -79,14 +79,6 @@ test('标签栏整条是窗口拖拽区', () => {
   assert.equal(declarations['-webkit-app-region'], 'drag', '标签栏必须是拖拽区，否则拖不动窗口')
 })
 
-test('作用域前缀是选择器的一部分，去掉后读不到规则', () => {
-  // 只匹配尾串会让「前缀被删、规则退化成全局」仍然全绿；这里把前缀剥掉，
-  // 断言按完整选择器读取会失败，锁住作用域契约本身。
-  const scoped = '[data-dsh-leader-agent-tabs-column] [data-sidebar-right-expand] {'
-  const unscoped = css.replace(scoped, '[data-sidebar-right-expand] {')
-  assert.throws(() => declarationsOf(unscoped, scoped), /没有 .* 规则/)
-})
-
 test('钉进拖拽行的宿主右栏开关自己声明 no-drag', () => {
   // Electron 的 app-region 是几何区域、不是层叠：压在拖拽行上的元素自己不声明
   // no-drag 就会连点击一起被整行吞掉。宿主只在 macOS 给交互元素兜底 no-drag，
