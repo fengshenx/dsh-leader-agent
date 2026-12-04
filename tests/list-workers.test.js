@@ -72,9 +72,10 @@ test('renderWorkerList：多标签时显示全部，不只最近一条 card 标�
   assert.match(text, /标签 auth、card#42:dev 实现登录页/)
 })
 
-test('renderWorkerList：includeRetired 时表头写含退休记录', () => {
-  const text = renderText({ workers: [worker()], archivedKnown: true, includeRetired: true })
+test('renderWorkerList：includeRetired 时表头写含退休记录，行内标已退休', () => {
+  const text = renderText({ workers: [worker({ retiredAt: 1_700_000_000_000 })], archivedKnown: true, includeRetired: true })
   assert.match(text, /含退休记录/)
+  assert.match(text, /状态 .*（已退休）/)
   assert.doesNotMatch(text, /未归档/)
 })
 
@@ -147,6 +148,31 @@ test('renderWorkerList：超过 total 时提示 more，并区分 nextCursor/tag'
   assert.match(withCursor, /还有 1 个未列出；用 nextCursor 继续：`abc`/)
 })
 
+test('renderWorkerList：50 行 × 6 个长标签触发 12k 截断，shown 与 cursor 一致', () => {
+  const workers = Array.from({ length: 50 }, (_, index) => worker({
+    sessionId: `worker-${String(index).padStart(2, '0')}`,
+    name: `工-${index}`,
+    tags: Array.from({ length: 6 }, (_, tagIndex) => `tag-${index}-${tagIndex}-${'x'.repeat(26)}`),
+  }))
+  const cursorCalls = []
+  const rendered = renderWorkerList({
+    workers,
+    total: 50,
+    archivedKnown: true,
+    cursorFor: (shown) => {
+      cursorCalls.push(shown)
+      return `cursor-${shown}`
+    },
+  })
+  const kept = rendered.text.split('\n').filter((line) => line.startsWith('- worker「')).length
+  assert.ok(rendered.text.length <= 12_000)
+  assert.equal(rendered.shown, 37)
+  assert.equal(rendered.shown, kept)
+  assert.equal(rendered.nextCursor, 'cursor-37')
+  assert.equal(cursorCalls.at(-1), 37)
+  assert.equal(cursorCalls.at(-1), rendered.shown)
+})
+
 test('renderWorkerList：sort=registered 时表头写按登记顺序', () => {
   const text = renderText({ workers: [worker()], archivedKnown: true, sort: 'registered' })
   assert.match(text, /按登记顺序/)
@@ -184,6 +210,12 @@ test('工具把全部查询参数交给派工器，默认 limit 20、sort recent
     includeRetired: true,
     sort: 'registered',
   })
+})
+
+test('工具描述保留「在跑」口径：人下钻轮次不算在跑', () => {
+  const tool = createListWorkersTool({ dispatcher: {} })
+  assert.match(tool.description, /「在跑」只统计你派出的轮次/)
+  assert.match(tool.description, /人下钻聊的那一轮不算/)
 })
 
 test('工具校验 limit、sort 与字符串参数', async () => {

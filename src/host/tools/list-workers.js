@@ -52,7 +52,8 @@ function renderWorker(worker) {
   const status = worker.running === true
     ? `在跑${typeof worker.runningSince === 'number' ? `（自 ${new Date(worker.runningSince).toISOString()} 起）` : ''}`
     : '空闲'
-  parts.push(`状态 ${status}${worker.cold === true ? '（冷）' : ''}`)
+  const retired = typeof worker.retiredAt === 'number' ? '（已退休）' : ''
+  parts.push(`状态 ${status}${worker.cold === true ? '（冷）' : ''}${retired}`)
   const active = typeof worker.lastActiveAt === 'number'
     ? new Date(worker.lastActiveAt).toISOString()
     : '未知'
@@ -144,7 +145,7 @@ export function createListWorkersTool({ dispatcher }) {
   return {
     name: 'list_workers',
     description:
-      '列出本项目里由你派出的 worker 会话：会话 id、名字、当前模型与 effort、运行状态、最后活跃、标签与挂着的卡。按最近活跃排序；每行显示全部标签，可用 tag/tagPrefix 过滤，sessionId 单查单条，sort=registered + cursor 稳定翻页。只读，不唤醒 worker、不产生模型调用。',
+      '列出本项目里由你派出的 worker 会话：会话 id、名字、当前模型与 effort、运行状态、最后活跃、标签与挂着的卡。按最近活跃排序；每行显示全部标签，可用 tag/tagPrefix 过滤，sessionId 单查单条，sort=registered + cursor 稳定翻页。只读，不唤醒 worker、不产生模型调用。「在跑」只统计你派出的轮次；人下钻聊的那一轮不算，别据此判断能否立刻续聊。',
     parameters: {
       type: 'object',
       properties: {
