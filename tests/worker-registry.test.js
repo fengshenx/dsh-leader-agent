@@ -423,3 +423,27 @@ test('读盘补派生字段：缺 lastUsedAt/lastActiveAt 时都回落到 regist
   assert.equal(record.lastUsedAt, 0)
   assert.equal(record.lastActiveAt, 0)
 })
+
+test('updateWorker：名字与标签一次写，标签非法时名字也不改', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home })
+  await registry.register({ childId: 'child-1', parentSessionId: 'parent-1', name: '旧名' })
+
+  const updated = await registry.updateWorker('child-1', { name: '新名', add: ['auth'] })
+  assert.deepEqual(updated, { name: '新名', tags: ['auth'] })
+  assert.equal((await registry.get('child-1')).name, '新名')
+
+  await assert.rejects(
+    () => registry.updateWorker('child-1', { name: '不该改', add: ['card#1:dev 假卡'] }),
+    /card#/,
+  )
+  const after = await registry.get('child-1')
+  assert.equal(after.name, '新名')
+  assert.deepEqual(after.tags, ['auth'])
+
+  const onlyName = await registry.updateWorker('child-1', { name: '只改名' })
+  assert.deepEqual(onlyName, { name: '只改名', tags: ['auth'] })
+  const onlyTags = await registry.updateWorker('child-1', { remove: ['AUTH'] })
+  assert.deepEqual(onlyTags, { name: '只改名', tags: [] })
+  assert.equal(await registry.updateWorker('missing', { name: 'x' }), undefined)
+})

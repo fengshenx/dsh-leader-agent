@@ -930,39 +930,68 @@ export function createDispatcher({
   }
 
   /**
-   * 增删 worker 的手写标签。
+   * 改 worker 的显示名与手写标签。
    *
    * 与 `message_worker` 同一套归属校验：leader 身份、登记表里有这条记录、父会话
-   * 是调用方。`card#` 命名空间由关卡自动维护，`updateTags` 会拒绝手写；这里不
-   * 额外开例外。不唤醒 worker、不产生模型调用。
+   * 是调用方。`card#` 命名空间由关卡自动维护，`updateWorker` 的标签校验会拒绝
+   * 手写；这里不额外开例外。不唤醒 worker、不产生模型调用。
+   *
+   * 名字先写登记表（通知与名册的真源）；live worker 再顺手改会话标题，冷 worker
+   * 只改登记表，等下次恢复/打开时由宿主标题面显示旧名——不为了改名唤醒它。
    *
    * @param {object} options - 调用参数
    * @param {object} options.parent - 调用方 leader agent
    * @param {string} options.sessionId - worker 会话 id
+   * @param {string} [options.name] - 新的显示名
    * @param {string[]} [options.add] - 要加的标签
    * @param {string[]} [options.remove] - 要删的标签
-   * @returns {Promise<{ sessionId: string, tags: string[] }>} 更新后的标签
+   * @returns {Promise<{ sessionId: string, name: string, tags: string[] }>} 更新后的名字与标签
    */
-  async function tagWorker({ parent, sessionId, add = [], remove = [] }) {
+  async function updateWorker({ parent, sessionId, name, add = [], remove = [] }) {
     await assertLeader(parent, {
-      pending: 'tag_worker: 项目注册表尚未读出，无法确认 leader 身份，暂不能改标签',
-      refused: 'tag_worker: 只有项目 leader 能改 worker 标签——这个会话已不是任何项目的 leader',
+      pending: 'update_worker: 项目注册表尚未读出，无法确认 leader 身份，暂不能改 worker',
+      refused: 'update_worker: 只有项目 leader 能改 worker——这个会话已不是任何项目的 leader',
     })
     if (typeof sessionId !== 'string' || sessionId.trim() === '') {
-      throw new Error('tag_worker: sessionId 必须是非空字符串')
+      throw new Error('update_worker: sessionId 必须是非空字符串')
+    }
+    if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) {
+      throw new Error('update_worker: name 必须是非空字符串')
+    }
+    if (!Array.isArray(add) || !Array.isArray(remove)
+      || add.some((tag) => typeof tag !== 'string') || remove.some((tag) => typeof tag !== 'string')) {
+      throw new Error('update_worker: add/remove 必须是字符串数组')
+    }
+    if (name === undefined && add.length === 0 && remove.length === 0) {
+      throw new Error('update_worker: 至少给 name、add 或 remove')
     }
     const worker = await workers.get(sessionId) ?? owners.get(sessionId)
     if (worker === undefined) {
-      throw new Error(`tag_worker: 没有会话 ${sessionId} 的派工记录，它不是本协调体系派出的 worker`)
+      throw new Error(`update_worker: 没有会话 ${sessionId} 的派工记录，它不是本协调体系派出的 worker`)
     }
     if (worker.parentSessionId !== parent.id) {
-      throw new Error('tag_worker: 该 worker 是别的会话派的，不能跨会话改它的标签')
+      throw new Error('update_worker: 该 worker 是别的会话派的，不能跨会话改它')
     }
-    const updated = await workers.updateTags(sessionId, { add, remove })
+    const displayName = name === undefined ? undefined : name.trim()
+    const updated = await workers.updateWorker(sessionId, {
+      ...displayName === undefined ? {} : { name: displayName },
+      add,
+      remove,
+    })
     if (updated === undefined) {
-      throw new Error(`tag_worker: 没有会话 ${sessionId} 的派工记录，无法改标签`)
+      throw new Error(`update_worker: 没有会话 ${sessionId} 的派工记录，无法更新`)
     }
-    return { sessionId, tags: updated.tags }
+    // 名字的登记表真源已经落盘；标题只是呈现，冷 worker 不为改名唤醒。
+    if (displayName !== undefined
+      && typeof workerSessions.get === 'function'
+      && workerSessions.get(sessionId) !== undefined) {
+      try {
+        workerSessions.present(sessionId, { name: displayName })
+      } catch (error) {
+        logger(`dsh-leader-agent: worker ${sessionId} 的会话标题改名失败，登记表名字已更新：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    return { sessionId, name: updated.name, tags: updated.tags }
   }
 
   /**
@@ -1322,7 +1351,7 @@ export function createDispatcher({
    * @param {string} [options.slot] - 要绑的槽位名；与 `cardId` 成对
    * @param {string} [options.model] - 显式模型（`provider/model` 或裸模型 id）
    * @param {string} [options.effort] - 显式 reasoning effort
-   * @param {string[]} [options.tags] - 出生标签（与 tag_worker 同规则）
+   * @param {string[]} [options.tags] - 出生标签（与 update_worker 同规则）
    * @param {AbortSignal} options.signal - 取消信号
    * @returns {Promise<object>} 派工记录
    */
@@ -1915,7 +1944,7 @@ export function createDispatcher({
     message,
     transcript,
     listWorkers,
-    tagWorker,
+    updateWorker,
 
     /**
      * 立刻扫一遍巡查（不等下一拍）。

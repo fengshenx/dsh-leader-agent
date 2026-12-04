@@ -76,7 +76,7 @@ export function createSpawnWorkerTool({ dispatcher }) {
   return {
     name: 'spawn_worker',
     description:
-      '创建一个 worker 会话并返回子会话 id，但 worker 不会立刻开工：用 message_worker 投递第一条消息时才开始跑。可选把卡片的某个槽位绑到它身上（cardId + slot），绑好后第一条消息的请求就带着角色槽位与卡片事实。可指定 worker 的模型与 effort；省略时按槽位在 SLOTS.md 里声明的默认模型，再回落到 leader 当前的模型。可带出生标签（tags），与 tag_worker 同规则。适合并行派多个工。',
+      '创建一个 worker 会话并返回子会话 id，但 worker 不会立刻开工：用 message_worker 投递第一条消息时才开始跑。可选把卡片的某个槽位绑到它身上（cardId + slot），绑好后第一条消息的请求就带着角色槽位与卡片事实。可指定 worker 的模型与 effort；省略时按槽位在 SLOTS.md 里声明的默认模型，再回落到 leader 当前的模型。可带出生标签（tags），与 update_worker 同规则。适合并行派多个工。',
     parameters: {
       type: 'object',
       properties: {

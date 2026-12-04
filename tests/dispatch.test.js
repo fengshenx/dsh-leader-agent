@@ -439,6 +439,16 @@ function createMemoryRegistry() {
       existing.lastActiveAt = at
       return { tags }
     },
+    async updateWorker(childId, { name, add, remove }, at = Date.now()) {
+      const existing = workers.get(childId)
+      if (existing === undefined) return undefined
+      const { tags } = applyManualTags(existing.tags, { add, remove })
+      if (typeof name === 'string' && name !== '') existing.name = name
+      existing.tags = tags
+      existing.lastActiveAt = at
+      delete existing.retiredAt
+      return { name: existing.name, tags }
+    },
     async remove(childId) {
       return workers.delete(childId)
     },
@@ -5263,7 +5273,7 @@ test('用户 claim 后 preStep 失败不回报派工失败，任务留到之后�
   assert.equal(dispatcher.inflightCount(), 0)
 })
 
-test('spawn_worker 的出生标签与 tag_worker 走同一套规则', async () => {
+test('spawn_worker 的出生标签与 update_worker 走同一套规则', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
   try {
@@ -5294,21 +5304,39 @@ test('spawn_worker 的出生标签与 tag_worker 走同一套规则', async () =
     // 坏标签在建会话前就拒绝，不能留下一个等消息的 worker。
     assert.equal(fixture.spawned.length, 1)
 
-    const updated = await dispatcher.tagWorker({ parent, sessionId: record.childId, add: ['video'] })
+    const updated = await dispatcher.updateWorker({ parent, sessionId: record.childId, add: ['video'] })
     assert.deepEqual(updated.tags, ['auth', 'video'])
-    const removed = await dispatcher.tagWorker({ parent, sessionId: record.childId, remove: ['AUTH'] })
+    const removed = await dispatcher.updateWorker({ parent, sessionId: record.childId, remove: ['AUTH'] })
     assert.deepEqual(removed.tags, ['video'])
     await assert.rejects(
-      () => dispatcher.tagWorker({ parent, sessionId: record.childId, add: ['x'.repeat(31)] }),
+      () => dispatcher.updateWorker({ parent, sessionId: record.childId, add: ['x'.repeat(31)] }),
       /超过 30 字符/,
     )
-    // 改标签不唤醒 worker、不产生新的完成通知。
+    const renamed = await dispatcher.updateWorker({ parent, sessionId: record.childId, name: '新名字' })
+    assert.equal(renamed.name, '新名字')
+    assert.equal((await fixture.workers.get(record.childId)).name, '新名字')
+    assert.equal(fixture.titles.get(record.childId), '新名字')
+    // 标签非法时整次拒绝，名字也不能被改掉。
+    await assert.rejects(
+      () => dispatcher.updateWorker({ parent, sessionId: record.childId, name: '不该改', add: ['card#999:dev 假卡'] }),
+      /card#/,
+    )
+    assert.equal((await fixture.workers.get(record.childId)).name, '新名字')
+    await assert.rejects(
+      () => dispatcher.updateWorker({ parent, sessionId: record.childId }),
+      /至少给 name、add 或 remove/,
+    )
+    await assert.rejects(
+      () => dispatcher.updateWorker({ parent, sessionId: record.childId, name: '  ' }),
+      /name 必须是非空字符串/,
+    )
+    // 改名/改标签不唤醒 worker、不产生新的完成通知。
     assert.equal(fixture.delivered.length, 0)
   } finally {
   }
 })
 
-test('tag_worker 与 message_worker 同口径校验归属与 leader', async () => {
+test('update_worker 与 message_worker 同口径校验归属与 leader', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
   try {
@@ -5324,11 +5352,11 @@ test('tag_worker 与 message_worker 同口径校验归属与 leader', async () =
       signal: new AbortController().signal,
     })
     await assert.rejects(
-      () => dispatcher.tagWorker({ parent: createParent('parent-2', []), sessionId: record.childId, add: ['auth'] }),
+      () => dispatcher.updateWorker({ parent: createParent('parent-2', []), sessionId: record.childId, add: ['auth'] }),
       /别的会话派的/,
     )
     await assert.rejects(
-      () => dispatcher.tagWorker({ parent, sessionId: 'missing', add: ['auth'] }),
+      () => dispatcher.updateWorker({ parent, sessionId: 'missing', add: ['auth'] }),
       /没有会话/,
     )
   } finally {
@@ -5406,7 +5434,7 @@ test('登记失败时 spawn 失败并回滚：不呈现、不留登记、不留 
     assert.equal(await failing.get(childId), undefined)
     // owners 也要清掉：否则同一轮里还能拿它投递一条没有登记记录的 worker。
     await assert.rejects(
-      () => dispatcher.tagWorker({ parent, sessionId: childId, add: ['auth'] }),
+      () => dispatcher.updateWorker({ parent, sessionId: childId, add: ['auth'] }),
       /没有会话/,
     )
   } finally {
@@ -5434,21 +5462,21 @@ test('listWorkers 拒绝非法 sort 与坏 cursor；spawn 拒绝非数组 tags �
       /必须成对传入/,
     )
     await assert.rejects(
-      () => dispatcher.tagWorker({ parent, sessionId: '  ', add: ['auth'] }),
+      () => dispatcher.updateWorker({ parent, sessionId: '  ', add: ['auth'] }),
       /sessionId 必须是非空字符串/,
     )
   } finally {
   }
 })
 
-test('tagWorker 在登记表返回空结果时报错，不静默成功', async () => {
+test('updateWorker 在登记表返回空结果时报错，不静默成功', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
   try {
     const base = createMemoryRegistry()
     const workers = {
       ...base,
-      async updateTags() {
+      async updateWorker() {
         return undefined
       },
     }
@@ -5460,8 +5488,8 @@ test('tagWorker 在登记表返回空结果时报错，不静默成功', async (
     const parent = createParent('parent-1', fixture.delivered)
     await base.register({ childId: 'worker-1', parentSessionId: 'parent-1', name: '工' })
     await assert.rejects(
-      () => dispatcher.tagWorker({ parent, sessionId: 'worker-1', add: ['auth'] }),
-      /无法改标签/,
+      () => dispatcher.updateWorker({ parent, sessionId: 'worker-1', add: ['auth'] }),
+      /无法更新/,
     )
   } finally {
   }

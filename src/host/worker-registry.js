@@ -471,6 +471,31 @@ export function createWorkerRegistry({
     },
 
     /**
+     * 一次改 worker 的显示名与手写标签。
+     *
+     * 同一次串行写里先校验标签、再写名字：标签非法时整次拒绝，名字也不会被改掉。
+     * 写标签同时 touch `lastActiveAt`，并清掉退休标记。
+     *
+     * @param {string} childId - worker 会话 id
+     * @param {{ name?: string, add?: string[], remove?: string[] }} change - 名字与标签变更
+     * @param {number} [at] - 写入时刻（毫秒）
+     * @returns {Promise<{ name: string, tags: string[] } | undefined>} 更新后的名字与标签；没有这条时 undefined
+     */
+    async updateWorker(childId, { name, add, remove }, at = Date.now()) {
+      return serializeDeferredWrite(async (registry, flush) => {
+        const existing = registry.workers.find((item) => item.childId === childId)
+        if (existing === undefined) return undefined
+        const { tags } = applyManualTags(existing.tags, { add, remove })
+        if (typeof name === 'string' && name !== '') existing.name = name
+        existing.tags = tags
+        existing.lastActiveAt = at
+        delete existing.retiredAt
+        await flush()
+        return { name: existing.name, tags }
+      })
+    },
+
+    /**
      * 删掉一个 worker 记录。
      *
      * 归档的会话不再能被续聊——宿主的归档闸门会拒绝对它的模型步——记录留着只会

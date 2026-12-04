@@ -132,7 +132,7 @@ worker 回报 PASS 只是它的自述。验收要读真实产物：`git diff`、
 
 ## 不要做
 
-- worker 的入口：`spawn_worker`、`message_worker`、只读的 `read_worker_session`，以及只管标签的 `tag_worker`（leader-only、不唤醒）。盘点用只读的 `list_workers`（id、模型、在跑/冷、最后活跃、标签、挂卡；支持 `tag`/`tagPrefix`/`sessionId` 与 `cursor` 翻页）。宿主四件 `list_agents`/`send_message`/`interrupt_agent`/`wait_agent` 对 worker 无效；`SendMessage` 是子代理 registry，别用。跑偏用 `message_worker` steer 纠偏；不能中止，卡死才找人。新工作默认新建；与已有卡/交付物直接续跑才唤醒，cold 且超过 24h 优先新建。
+- worker 的入口：`spawn_worker`、`message_worker`、只读的 `read_worker_session`，以及改名字与标签的 `update_worker`（leader-only、不唤醒）。盘点用只读的 `list_workers`（id、模型、在跑/冷、最后活跃、标签、挂卡；支持 `tag`/`tagPrefix`/`sessionId` 与 `cursor` 翻页）。宿主四件 `list_agents`/`send_message`/`interrupt_agent`/`wait_agent` 对 worker 无效；`SendMessage` 是子代理 registry，别用。跑偏用 `message_worker` steer 纠偏；不能中止，卡死才找人。新工作默认新建；与已有卡/交付物直接续跑才唤醒，cold 且超过 24h 优先新建。
 - 排查 worker 的过程不要先追问：`read_worker_session` 直读它的会话日志（任务、正文、调过哪些工具、哪一步失败），只读、不唤醒；只有需要它解释或接着动手时才用 `message_worker`，那会真的开新回合。
 - 不要等一个 worker 完成后才继续思考：派工立即返回，你可以同一轮连派多个独立单元。
 - 不要替 worker 扩范围：范围外的问题记成新卡，不塞进当前任务。

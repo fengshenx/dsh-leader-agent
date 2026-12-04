@@ -22,7 +22,7 @@ import { createMessageWorkerTool } from './tools/message-worker.js'
 import { createReadWorkerTool } from './tools/read-worker.js'
 import { createListWorkersTool } from './tools/list-workers.js'
 import { createListWorkerModelsTool } from './tools/list-worker-models.js'
-import { createTagWorkerTool } from './tools/tag-worker.js'
+import { createUpdateWorkerTool } from './tools/update-worker.js'
 import { createCreateCardTool, createUpdateCardTool, createListCardsTool, createReadCardTool } from './tools/cards.js'
 import { createNotificationStore } from './notification-store.js'
 import { createSettingsStore } from './settings-store.js'
@@ -114,7 +114,7 @@ export function createBundleTools({
     createReadWorkerTool({ dispatcher }),
     createListWorkersTool({ dispatcher }),
     createListWorkerModelsTool({ ctx }),
-    createTagWorkerTool({ dispatcher }),
+    createUpdateWorkerTool({ dispatcher }),
     createCreateCardTool({
       store: cards,
       resolveProject,

@@ -48,7 +48,7 @@ worker 已在跑时，`message_worker` 也能带 `model` / `effort`，与消息�
 - **回报气泡**：出现在 Leader 会话里，点 worker 名字跳到它的会话。
 - **`read_worker_session({ sessionId, turns })`**：只读，不唤醒 worker，看它这一轮的任务、正文、工具调用与失败原因。`turns` 默认 2、最多 20，`offset` 往前翻页。
 - **`list_workers(...)`**：盘点 worker 的 id、模型、在跑/冷、标签与挂卡；只读；limit 1–50。
-- **`tag_worker(...)`**：增删手写标签，不唤醒；`card#` 由关卡维护；超预算报错并保留原标签。
+- **`update_worker(...)`**：改名、增删手写标签，不唤醒；`card#` 由关卡维护；超预算报错并保留原值。
 - **巡查**：Leader 发起的一轮超过 **15 分钟**没有回报，会收到带「【后台巡查】」前缀的提醒，附 worker 名字、挂着的卡与回看建议。它只是提醒，不是失败；本插件没有中止手段。
 
 长时间没动静时，先 `read_worker_session`，再决定继续等、用 `message_worker` 纠偏，或请人打开那个会话处理。
