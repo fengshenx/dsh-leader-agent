@@ -785,6 +785,7 @@ export function createDispatcher({
         lastUsedAt,
         lastActiveAt,
         cold: agent === undefined,
+        ...record.retiredAt === undefined ? {} : { retiredAt: record.retiredAt },
         registeredAt: typeof record.registeredAt === 'number' ? record.registeredAt : 0,
         sortAt: sort === 'registered'
           ? (typeof record.registeredAt === 'number' ? record.registeredAt : 0)

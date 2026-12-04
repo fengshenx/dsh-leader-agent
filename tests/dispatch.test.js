@@ -12,7 +12,7 @@ import { createWorkerRegistry } from '../src/host/worker-registry.js'
 import { applyCardTag, applyManualTags } from '../src/host/worker-tags.js'
 import { createWorkerSessions } from '../src/host/worker-sessions.js'
 import { createSpawnWorkerTool } from '../src/host/tools/spawn-worker.js'
-import { renderWorkerList } from '../src/host/tools/list-workers.js'
+import { createListWorkersTool, renderWorkerList } from '../src/host/tools/list-workers.js'
 import { WORKER_STALL_SOURCE_KIND } from '../src/shared/worker-stall.js'
 import { WORKER_REPORT_SOURCE_KIND } from '../src/shared/worker-report.js'
 
@@ -2677,6 +2677,36 @@ test('listWorkers 列出本项目未归档 worker 的模型与 effort，最近�
   const limited = await dispatcher.listWorkers({ parent: createParent('parent-1', fixture.delivered), limit: 2 })
   assert.equal(limited.total, 3)
   assert.deepEqual(limited.workers.map((worker) => worker.sessionId), ['child-b', 'child-a'])
+})
+
+test('list_workers 集成：includeRetired 输出行内已退休，默认路径不列退休行', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const store = createNotificationStore({ home })
+  await fixture.workers.register({ childId: 'child-active', parentSessionId: 'parent-1', name: '在职工' })
+  await fixture.workers.register({
+    childId: 'child-retired',
+    parentSessionId: 'parent-1',
+    name: '退休工',
+    retiredAt: 1,
+  })
+  const dispatcher = makeDispatcher({
+    ctx: fixture.ctx,
+    store,
+    workers: fixture.workers,
+    archivedSessionIds: () => [],
+  })
+  const tool = createListWorkersTool({ dispatcher })
+  const parent = createParent('parent-1', fixture.delivered)
+
+  const withRetired = await tool.execute({ includeRetired: true }, { agent: parent })
+  assert.match(withRetired, /worker「退休工」/)
+  assert.match(withRetired, /状态 .*（已退休）/)
+
+  const defaultView = await tool.execute({}, { agent: parent })
+  assert.match(defaultView, /worker「在职工」/)
+  assert.doesNotMatch(defaultView, /worker「退休工」/)
+  assert.doesNotMatch(defaultView, /（已退休）/)
 })
 
 test('listWorkers 优先读活 agent 的当前模型，并标出在跑', async () => {
