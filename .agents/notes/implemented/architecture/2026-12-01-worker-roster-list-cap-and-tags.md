@@ -25,7 +25,7 @@ worker 是常驻根会话，派工登记表按项目记录续聊与归属。原�
 - **重名**：不禁止重名；`tagClosedCard` 的 warning 写成「名字（sessionId）」，同名 worker 也能定位。旧 `tag_worker` 已删除并由工具表用例锁住，不会静默落到 `update_worker`。
 - **关卡自动打标**：`update_card` 关闭卡（done/archived）时，用更新前的 `slots` 与最终标题给每个绑定槽位写 card 标签；只给登记表里、且 `parentSessionId` 属于该卡项目 leader 的 worker 打标。非 worker/别项目 session 跳过并 warning；写失败只记 `update_card` 的 `warnings`，不阻断关卡。`detachSession` 归档路径不触发关卡打标。
 - **名册与翻页**：`list_workers` 支持 `tag`/`tagPrefix`/`sessionId`/`sort`/`cursor`/`includeRetired`；每行紧凑单行，受 12k 上限约束；每行显示完整标签数组（最新在前），不再按行内字符预算截断。`sort=registered` 用 keyset cursor 承诺连续两页不重不漏；`sort=recent` 不重复但可能跳过移动项。renderer 返回 `{ text, shown, nextCursor }`，不再改写传入的 roster；12k 截断按实际 `shown` 重算 `nextCursor`，不能沿用整页 limit 的位置。
-- **活性与冷恢复**：`lastActiveAt` 在内存累计、按会话最多每 5 秒 flush，旧记录回落到 `lastUsedAt`/`registeredAt`；排序用 `max(lastUsedAt, lastActiveAt)`，显示 `cold`。任何恢复/活 agent 出现都清 `retiredAt`。
+- **活性与冷恢复**：`lastActiveAt` 在内存累计、按会话最多每 5 秒 flush，旧记录回落到 `lastUsedAt`/`registeredAt`；排序仍用 `max(lastUsedAt, lastActiveAt)`，但名册行只显示 `lastActiveAt`（不显示 `lastUsedAt` 与模型来源），并显示 `cold`；名册尾部不再附「在跑」口径。任何恢复/活 agent 出现都清 `retiredAt`。
 - **派工失败回滚**：出生标签在建会话前校验；登记失败按反向顺序清卡槽、撤销/推迟 present、dispose、清 owners/workerIds，不能让 spawn 回执成功却没有登记。
 - **GC 边界**：退休而非删除，`includeRetired` 找回；退休记录由 GC 的保留期清理，不由安全线裁。
 

@@ -21,23 +21,6 @@ const NAME_LIMIT = 80
 const CARD_TITLE_LIMIT = 80
 /** 整张名册的硬上限：50 行紧凑单行 + 尾部提示要能塞进去。 */
 const OUTPUT_LIMIT = 12_000
-/** 「在跑」口径是固定尾部提示：整块丢 worker 条目时不能被切掉。 */
-const RUNNING_NOTE = '（「在跑」只统计你派出的轮次；人下钻跟 worker 聊的那一轮不算，别据此判断能否立刻续聊。）'
-
-/**
- * 把模型来源写成给 leader 看的一段话。
- *
- * @param {string | undefined} source - `spawn` / `slot` / `leader` / `live`
- * @returns {string | undefined} 来源描述；未知来源不编
- */
-function describeSource(source) {
-  if (source === 'spawn') return '派工参数'
-  if (source === 'slot') return '槽位默认'
-  if (source === 'leader') return 'leader 当前模型'
-  if (source === 'live') return '当前会话'
-  return undefined
-}
-
 
 /**
  * 渲染一行的标签：最新在前，全部显示。
@@ -64,12 +47,7 @@ function renderWorker(worker) {
   const parts = [`- worker「${name}」 会话 ${worker.sessionId}`]
   const model = worker.model === undefined
     ? '模型：（未记录）'
-    : `模型 ${worker.model}${worker.effort === undefined ? '' : `（effort ${worker.effort}）`}${
-      (() => {
-        const source = describeSource(worker.modelSource)
-        return source === undefined ? '' : `（来自${source}）`
-      })()
-    }`
+    : `模型 ${worker.model}${worker.effort === undefined ? '' : `（effort ${worker.effort}）`}`
   parts.push(model)
   const status = worker.running === true
     ? `在跑${typeof worker.runningSince === 'number' ? `（自 ${new Date(worker.runningSince).toISOString()} 起）` : ''}`
@@ -78,10 +56,7 @@ function renderWorker(worker) {
   const active = typeof worker.lastActiveAt === 'number'
     ? new Date(worker.lastActiveAt).toISOString()
     : '未知'
-  const used = typeof worker.lastUsedAt === 'number'
-    ? new Date(worker.lastUsedAt).toISOString()
-    : '未知'
-  parts.push(active === used ? `活跃 ${active}` : `活跃 ${active}；最后使用 ${used}`)
+  parts.push(`活跃 ${active}`)
   const tags = Array.isArray(worker.tags) ? worker.tags : []
   if (tags.length > 0) {
     parts.push(`标签 ${renderTags(tags)}`)
@@ -129,7 +104,6 @@ export function renderWorkerList(roster) {
         ? `（还有 ${total - shown} 个未列出；${cursor === undefined ? '用 tag 过滤' : `用 nextCursor 继续：\`${cursor}\``}。）`
         : undefined,
       archivedKnown ? undefined : '（当前组合读不到归档集合，列表可能包含已归档会话）',
-      RUNNING_NOTE,
     ].filter((line) => line !== undefined)
   }
   const blocks = workers.map((worker) => renderWorker(worker))
@@ -170,7 +144,7 @@ export function createListWorkersTool({ dispatcher }) {
   return {
     name: 'list_workers',
     description:
-      '列出本项目里由你派出的 worker 会话：会话 id、名字、当前模型与 effort、运行状态、最后活跃、标签与挂着的卡。按最近活跃排序；每行显示全部标签，可用 tag/tagPrefix 过滤，sessionId 单查单条，sort=registered + cursor 稳定翻页。只读，不唤醒 worker、不产生模型调用。「在跑」只统计你派出的轮次，人下钻聊的那一轮不算。',
+      '列出本项目里由你派出的 worker 会话：会话 id、名字、当前模型与 effort、运行状态、最后活跃、标签与挂着的卡。按最近活跃排序；每行显示全部标签，可用 tag/tagPrefix 过滤，sessionId 单查单条，sort=registered + cursor 稳定翻页。只读，不唤醒 worker、不产生模型调用。',
     parameters: {
       type: 'object',
       properties: {

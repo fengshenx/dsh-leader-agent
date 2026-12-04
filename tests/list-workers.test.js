@@ -55,9 +55,9 @@ test('renderWorkerList：紧凑单行给出模型、状态、活跃、标签与�
   })
   assert.match(text, /共 1 个（未归档，最近活跃在前）/)
   assert.match(text, /worker「dev-login」 会话 worker-1/)
-  assert.match(text, /模型 deepseek\/deepseek-chat（effort high）（来自派工参数）/)
+  assert.match(text, /模型 deepseek\/deepseek-chat（effort high）/)
   assert.match(text, /状态 在跑（自 2023-11-14T22:13:30\.000Z 起）/)
-  assert.match(text, /活跃 2023-11-14T22:13:40\.000Z；最后使用 2023-11-14T22:13:20\.000Z/)
+  assert.match(text, /活跃 2023-11-14T22:13:40\.000Z/)
   // 两个标签都在预算内：最新在前，不藏能力标签。
   assert.match(text, /标签 card#42:dev 实现登录页、auth/)
   assert.match(text, /挂卡 #42 实现登录页（dev）/)
@@ -105,11 +105,6 @@ test('renderWorkerList：读不到归档集合并列仍给提示', () => {
   )
 })
 
-test('renderWorkerList：注明「在跑」只统计 leader 派出的轮次', () => {
-  const text = renderText({ workers: [worker()], archivedKnown: true })
-  assert.match(text, /「在跑」只统计你派出的轮次/)
-})
-
 test('renderWorkerList：超限时整块丢 worker，尾部提示不被切掉', () => {
   const stress = (index) => worker({
     sessionId: `worker-${index}`,
@@ -142,7 +137,6 @@ test('renderWorkerList：超限时整块丢 worker，尾部提示不被切掉', 
   assert.ok(text.length <= 12_000, `输出应受整表上限约束，实际 ${text.length}`)
   assert.ok(kept > 0 && kept < workers.length, `应整块丢到部分 worker，实际保留 ${kept}`)
   assert.match(text, new RegExp(`还有 ${120 - kept} 个未列出；用 nextCursor 继续`))
-  assert.match(text, /「在跑」只统计你派出的轮次/)
   assert.match(text, /已截断，原长 \d+ 码元/)
 })
 
@@ -232,24 +226,13 @@ test('createBundleTools 注册 list_workers 并透传派工器', async () => {
   assert.match(await tool.execute({}, EXEC), /没有可用的 worker/)
 })
 
-test('renderWorkerList：模型来源覆盖 leader 与 live', () => {
+test('renderWorkerList：不显示模型来源，也不显示最后使用', () => {
   const text = renderText({
-    workers: [
-      worker({ sessionId: 'w-leader', modelSource: 'leader' }),
-      worker({ sessionId: 'w-live', modelSource: 'live' }),
-    ],
-    archivedKnown: true,
-  })
-  assert.match(text, /来自leader 当前模型/)
-  assert.match(text, /来自当前会话/)
-})
-
-test('renderWorkerList：未知模型来源不编', () => {
-  const text = renderText({
-    workers: [worker({ modelSource: 'unknown' })],
+    workers: [worker({ modelSource: 'leader', lastUsedAt: 1_700_000_000_000, lastActiveAt: 1_700_000_020_000 })],
     archivedKnown: true,
   })
   assert.doesNotMatch(text, /来自/)
+  assert.doesNotMatch(text, /最后使用/)
 })
 
 test('renderWorkerList：标签多达 200 字符也整行显示，不再按 160 截断', () => {
