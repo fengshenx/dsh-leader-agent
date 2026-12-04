@@ -58,19 +58,18 @@ test('renderWorkerList：紧凑单行给出模型、状态、活跃、标签与�
   assert.match(text, /模型 deepseek\/deepseek-chat（effort high）（来自派工参数）/)
   assert.match(text, /状态 在跑（自 2023-11-14T22:13:30\.000Z 起）/)
   assert.match(text, /活跃 2023-11-14T22:13:40\.000Z；最后使用 2023-11-14T22:13:20\.000Z/)
-  // 每行只显示最近一条标签 + 剩余条数。
-  assert.match(text, /标签 card#42:dev 实现登录页 \+1/)
+  // 两个标签都在预算内：最新在前，不藏能力标签。
+  assert.match(text, /标签 card#42:dev 实现登录页、auth/)
   assert.match(text, /挂卡 #42 实现登录页（dev）/)
   assert.ok(text.split('\n').filter((line) => line.startsWith('- worker「')).length === 1)
 })
 
-test('renderWorkerList：非 fullTags 时显示最近一条 card 标签，而不是最后一个手写标签', () => {
+test('renderWorkerList：多标签时显示全部，不只最近一条 card 标签', () => {
   const text = renderText({
     workers: [worker({ tags: ['card#42:dev 实现登录页', 'auth'] })],
     archivedKnown: true,
   })
-  assert.match(text, /标签 card#42:dev 实现登录页/)
-  assert.doesNotMatch(text, /标签 auth/)
+  assert.match(text, /标签 auth、card#42:dev 实现登录页/)
 })
 
 test('renderWorkerList：includeRetired 时表头写含退休记录', () => {
@@ -251,4 +250,18 @@ test('renderWorkerList：未知模型来源不编', () => {
     archivedKnown: true,
   })
   assert.doesNotMatch(text, /来自/)
+})
+
+test('renderWorkerList：标签超出 160 字符预算时显示最新几条 + +N', () => {
+  const tags = [
+    'a'.repeat(30),
+    'b'.repeat(30),
+    'c'.repeat(30),
+    'd'.repeat(30),
+    'e'.repeat(30),
+    'card#42:dev 实现登录页',
+  ]
+  const text = renderText({ workers: [worker({ tags })], archivedKnown: true })
+  assert.match(text, /\+1/)
+  assert.doesNotMatch(text, /a{30}/)
 })
