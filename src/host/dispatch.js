@@ -55,22 +55,22 @@ import {
 } from './worker-stall.js'
 import { readWorkerTaskSource } from '../shared/worker-task.js'
 import { loadSlotTemplates } from './slots/slot-templates.js'
+import { applyManualTags } from './worker-tags.js'
+import { normalizeWorkerName } from './worker-name.js'
 import { leaderModelSelection, liveModelSelection, normalizeModelSelection, resolveWorkerModel } from './worker-model.js'
 
 /**
- * 每个项目未归档 worker 的数量上限。
+ * 名册单次最多取多少条。
  *
- * worker 是常驻根会话，不 dispose 就一直活着，所以名册按登记表算：它是续聊的
- * 唯一入口，也是「这个项目还留着多少条工」的唯一真源（宿主的 `sessions.list()`
- * 只反映进程内活着的会话，重启后归零）。上限按项目计：同一台机器上并行几个项目
- * 时，一个项目攒满不该把另一个项目也卡死。到顶后先劝复用（`message_worker` 冷恢复），
- * 不是硬性禁止。
+ * 这是**输出上限，不是生命周期上限**：worker 可以超过 50 个，`list_workers` 只取
+ * 最近 50 条；翻页用 keyset cursor，不用 offset（新 spawn 会插到顶部）。
  */
-const DEFAULT_ACTIVE_WORKER_LIMIT = 50
-const NOTIFICATION_LIMIT = 4000
+const LIST_WORKERS_MAX_LIMIT = 50
 /** 名册默认列出多少个 worker；上限防止 leader 把整张表一次性拉进上下文。 */
 const LIST_WORKERS_DEFAULT_LIMIT = 20
-const LIST_WORKERS_MAX_LIMIT = 100
+/** 用户下钻的回合也更新 lastActiveAt，但按会话节流，不每回合整表写。 */
+const ACTIVE_WRITE_THROTTLE_MS = 5000
+const NOTIFICATION_LIMIT = 4000
 /**
  * 截断标记之后的下一步：回报被压短时必须告诉 leader 去哪儿读全文。
  *
@@ -116,14 +116,14 @@ function lastUsedAtOf(worker) {
 }
 
 /**
- * 给到顶提示里的候选标出最后使用时刻。
+ * 一条记录的活跃度：最后活跃优先，其次最后使用，再退登记时间。
  *
  * @param {object} worker - 登记记录
- * @returns {string} 人可读的一行
+ * @returns {number} 毫秒时刻
  */
-function candidateLine(worker) {
-  const name = `${worker.childId} ${worker.name ?? worker.label ?? ''}`.trimEnd()
-  return `- ${name}（lastUsedAt=${new Date(lastUsedAtOf(worker)).toISOString()}）`
+function activityOf(worker) {
+  if (typeof worker.lastActiveAt === 'number') return worker.lastActiveAt
+  return lastUsedAtOf(worker)
 }
 /** 空闲检测的轮询间隔（毫秒）。 */
 const IDLE_POLL_MS = 500
@@ -270,12 +270,12 @@ export function buildWorkerReport(outcome, record) {
  * @param {object} options.workerSessions - worker 会话管理器（见 `worker-sessions.js`）
  * @param {object} options.leaderIndex - 项目注册表（提供 `awaitIndex` 与 `isLeaderSession`）
  * @param {() => number} [options.getAutoResumeLimit] - 连续自动续行上限的取值函数（每次投递时现取，设置页改完即时生效）
- * @param {number} [options.activeWorkerLimit] - 每个项目未归档 worker 数量上限
  * @param {(parentSessionId: string) => string | undefined} [options.resolveWorkerCwd] - 取 worker 的工作目录
  * @param {() => readonly string[] | undefined} [options.archivedSessionIds] - 宿主已归档的会话 id；返回 undefined 表示注册表缺失（名册标明可能含已归档会话，派工不限数量）
  * @param {(sessionId: string) => Promise<{ cardId: string, number: number, title: string, status: string, slot: string }[]>} [options.listCardBindings] - 会话挂到哪些卡上；缺省时不做投递卡门禁
  * @param {() => Promise<Map<string, { cardId: string, number: number, title: string, status: string, slot: string }[]>>} [options.cardBindingsBySession] - 一次读盘取全部会话的绑定；名册用它避免逐 worker 读卡
  * @param {(input: { cardId: string, slot: string, sessionId: string }) => Promise<object>} [options.bindCardSlot] - 派工时把卡槽位绑到新会话；缺省时传了 cardId 就报错
+ * @param {(sessionId: string) => Promise<unknown>} [options.detachCardSlot] - 回滚时摘掉卡槽位；缺省时只记日志
  * @param {(sessionId: string | undefined) => Promise<object | undefined>} [options.resolveProject] - 调用方会话所属项目；与 `getCard` 一起校验绑卡归属
  * @param {(cardId: string) => Promise<object | undefined>} [options.getCard] - 按 id 读卡；派工绑卡前校验归属与状态
  * @param {number} [options.stallThresholdMs] - 多久没有回报算可能卡住
@@ -291,12 +291,12 @@ export function createDispatcher({
   workerSessions,
   leaderIndex,
   getAutoResumeLimit = () => AUTO_RESUME_LIMIT_DEFAULT,
-  activeWorkerLimit = DEFAULT_ACTIVE_WORKER_LIMIT,
   resolveWorkerCwd,
   archivedSessionIds,
   listCardBindings,
   cardBindingsBySession,
   bindCardSlot,
+  detachCardSlot,
   resolveProject,
   getCard,
   stallThresholdMs = STALL_THRESHOLD_MS,
@@ -364,6 +364,8 @@ export function createDispatcher({
   let closed = false
   /** @type {Map<string, number>} 每个 worker 上一次注入巡查提醒的时刻 */
   const alertAt = new Map()
+  /** @type {Map<string, number>} 每个 worker 上一次落盘 lastActiveAt 的时刻（节流用） */
+  const activeWriteAt = new Map()
 
   /**
    * 解析父会话的 agent。
@@ -652,30 +654,6 @@ export function createDispatcher({
   }
 
   /**
-   * 本项目 leader 与退役 leader 的会话 id 集合。
-   *
-   * worker 只由 leader 派（派工前过 `assertLeader`），登记表记的是父会话 id；换
-   * leader 时 `reassignParent` 把原班 worker 改绑到新会话，旧会话记进项目记录的
-   * `retiredLeaderSessionIds`。所以「父会话 id 在本集合里」就是 worker 的项目归属，
-   * 不必逐条反查会话库。
-   *
-   * 拿不到项目时返回 undefined：没有 `resolveProject`（卡片能力缺失的组合）或
-   * 项目索引里还查不出这条会话。调用方退回全局口径，与改动前一致。
-   *
-   * @param {string} sessionId - 调用方会话 id
-   * @returns {Promise<Set<string> | undefined>} leader 会话 id 集合
-   */
-  async function leaderSessionsOfProject(sessionId) {
-    if (typeof resolveProject !== 'function') return undefined
-    const project = await resolveProject(sessionId)
-    if (project?.id === undefined) return undefined
-    const ids = [project.leaderSessionId, ...(project.retiredLeaderSessionIds ?? [])]
-      .filter((id) => typeof id === 'string' && id !== '')
-    // 项目记录里一条 leader 指针都没有：分不出归属，退回全局口径比「一条都不算」安全。
-    return ids.length === 0 ? undefined : new Set(ids)
-  }
-
-  /**
    * 取「按会话查卡绑定」的读函数。
    *
    * 优先一次读盘取全量再分组：逐 worker 读 `cards.json` 会让一次列表付
@@ -707,56 +685,7 @@ export function createDispatcher({
   }
 
   /**
-   * 未归档 worker 的名册概况，只算调用方会话所属项目。
-   *
-   * @param {string} scopeSessionId - 调用方会话 id（派工的 leader）
-   * @returns {Promise<{ total: number, idle: object[], bound: object[], newest: object | undefined } | null>} 名册；拿不到归档集合时 null（此时不限数量）
-   */
-  async function describeRoster(scopeSessionId) {
-    const archivedIds = readArchivedSessionIds()
-    if (archivedIds === undefined) return null
-    const archived = new Set(archivedIds)
-    const leaders = await leaderSessionsOfProject(scopeSessionId)
-    const active = (await workers.list()).filter((item) => !archived.has(item.childId)
-      && (leaders === undefined || leaders.has(item.parentSessionId)))
-    // 绑定一次读盘取全量再分组：逐 worker 读 `cards.json` 会让一次派工付 O(N × 文件体积)。
-    // 两个提供方都没有时不做分类，与投递门禁的降级口径一致。
-    const bindingsFor = await cardBindingsResolver()
-    /** 空闲但挂着未完成卡的 worker：不能接新活，关闭卡后槽位才会释放。 */
-    const bound = []
-    const idle = []
-    for (const item of active) {
-      // 在跑的记录不算可复用：它这一轮还没回报完，再投一条只会排在后面。
-      if (inflight.has(item.childId)) continue
-      const cards = bindingsFor === undefined
-        ? []
-        : (await bindingsFor(item.childId)).filter((binding) => binding.status === 'active')
-      if (cards.length > 0) {
-        bound.push({ ...item, cards })
-        continue
-      }
-      idle.push({ ...item, lastUsedAt: lastUsedAtOf(item) })
-    }
-    // LRU：最久没被 leader 用过的排前面；bound 的顺序不动（它们本来就不能接）。
-    // 同刻使用按登记时间、再按 id 兜底，避免同毫秒读到不确定顺序。
-    idle.sort((left, right) => (
-      lastUsedAtOf(left) - lastUsedAtOf(right)
-      || (left.registeredAt ?? 0) - (right.registeredAt ?? 0)
-      || String(left.childId).localeCompare(String(right.childId))
-    ))
-    // 登记时间同毫秒时按 active 的稳定顺序取后出现的那条；list() 的稳定排序保留
-    // 写入顺序，后出现的才是更新的。不能按 childId 重排，否则「最近新建」会标错。
-    const idleIds = new Set(idle.map((item) => item.childId))
-    const newest = active.reduce((best, item) => {
-      if (!idleIds.has(item.childId)) return best
-      if (best === undefined || (item.registeredAt ?? 0) >= (best.registeredAt ?? 0)) return item
-      return best
-    }, undefined)
-    return { total: active.length, idle, bound, newest }
-  }
-
-  /**
-   * 列本项目 leader 派出的、未归档的 worker，附模型、状态与挂卡。
+   * 列本项目 leader 派出的 worker，附模型、状态、标签与挂卡。
    *
    * 模型真源分两层：会话还在内存时读活 agent 的当前选择（用户可能在模型选择器
    * 里换过），否则用登记表里建会话时落盘的 `agentOptions`。后者也是冷恢复会
@@ -765,21 +694,53 @@ export function createDispatcher({
    * 归属按 `parentSessionId` 精确匹配，与 `message_worker` 的投递校验同一口径：
    * 列出来的每条都能直接续聊，不会出现「看得见、投不进」。
    *
+   * 分页用 keyset cursor：`sort=recent` 按活跃度，`sort=registered` 按登记顺序。
+   * 不用 offset——新 spawn 会插到顶部，offset 会跳/重；cursor 编码上一页最后一条
+   * 的排序键与 sessionId。
+   *
    * @param {object} options - 列名参数
    * @param {object} options.parent - 调用方 leader agent
-   * @param {number} [options.limit] - 最多列出多少个（按最近使用排序后截断，默认 20）
-   * @returns {Promise<{ workers: object[], total: number, archivedKnown: boolean }>} 名册（最近使用在前）
+   * @param {number} [options.limit] - 最多列出多少个（默认 20，最大 50）
+   * @param {string} [options.tag] - 精确匹配标签（大小写不敏感）
+   * @param {string} [options.tagPrefix] - 标签前缀匹配（大小写不敏感）
+   * @param {string} [options.sessionId] - 只列这一条
+   * @param {'recent' | 'registered'} [options.sort] - 排序键
+   * @param {string} [options.cursor] - 上一页返回的 nextCursor
+   * @param {boolean} [options.includeRetired] - 是否包含退休记录（默认不列）
+   * @returns {Promise<{ workers: object[], total: number, archivedKnown: boolean, includeRetired: boolean, cursorFor: (shown: number) => string | undefined, nextCursor?: string }>} 名册
    */
-  async function listWorkers({ parent, limit = LIST_WORKERS_DEFAULT_LIMIT }) {
+  async function listWorkers({
+    parent,
+    limit = LIST_WORKERS_DEFAULT_LIMIT,
+    tag,
+    tagPrefix,
+    sessionId,
+    sort = 'recent',
+    cursor,
+    includeRetired = false,
+  }) {
     await assertLeader(parent, {
       pending: 'list_workers: 项目注册表尚未读出，无法确认 leader 身份，暂不能列 worker',
       refused: 'list_workers: 只有项目 leader 能列本项目的 worker——这个会话已不是任何项目的 leader',
     })
+    if (sort !== 'recent' && sort !== 'registered') {
+      throw new Error('list_workers: sort 必须是 recent 或 registered')
+    }
     const archivedIds = readArchivedSessionIds()
     const archivedKnown = archivedIds !== undefined
     const archived = archivedKnown ? new Set(archivedIds) : undefined
-    const records = (await workers.list()).filter((record) => record.parentSessionId === parent.id
-      && (archived === undefined || !archived.has(record.childId)))
+    const tagNeedle = typeof tag === 'string' && tag !== '' ? tag.toLowerCase() : undefined
+    const prefixNeedle = typeof tagPrefix === 'string' && tagPrefix !== '' ? tagPrefix.toLowerCase() : undefined
+    const records = (await workers.list()).filter((record) => {
+      if (record.parentSessionId !== parent.id) return false
+      if (archived !== undefined && archived.has(record.childId)) return false
+      if (!includeRetired && record.retiredAt !== undefined) return false
+      if (sessionId !== undefined && record.childId !== sessionId) return false
+      const tags = Array.isArray(record.tags) ? record.tags : []
+      if (tagNeedle !== undefined && !tags.some((item) => item.toLowerCase() === tagNeedle)) return false
+      if (prefixNeedle !== undefined && !tags.some((item) => item.toLowerCase().startsWith(prefixNeedle))) return false
+      return true
+    })
     const bindingsFor = await cardBindingsResolver()
     const liveAgents = ctx.get('agents')
     const rows = []
@@ -802,6 +763,8 @@ export function createDispatcher({
         : (await bindingsFor(record.childId)).filter((binding) => binding.status === 'active')
       const run = inflight.get(record.childId)
       const running = run !== undefined && run.summary === undefined
+      const lastUsedAt = lastUsedAtOf(record)
+      const lastActiveAt = activityOf(record)
       rows.push({
         sessionId: record.childId,
         name: typeof record.name === 'string' && record.name !== '' ? record.name : record.childId,
@@ -818,16 +781,223 @@ export function createDispatcher({
           slot: card.slot,
           cardId: card.cardId,
         })),
-        lastUsedAt: lastUsedAtOf(record),
+        tags: Array.isArray(record.tags) ? record.tags : [],
+        lastUsedAt,
+        lastActiveAt,
+        cold: agent === undefined,
+        ...record.retiredAt === undefined ? {} : { retiredAt: record.retiredAt },
+        registeredAt: typeof record.registeredAt === 'number' ? record.registeredAt : 0,
+        sortAt: sort === 'registered'
+          ? (typeof record.registeredAt === 'number' ? record.registeredAt : 0)
+          : Math.max(lastUsedAt, lastActiveAt),
       })
     }
-    rows.sort((left, right) => right.lastUsedAt - left.lastUsedAt
+    rows.sort((left, right) => right.sortAt - left.sortAt
       || left.sessionId.localeCompare(right.sessionId))
     const total = rows.length
+    let pageRows = rows
+    if (cursor !== undefined) {
+      const decoded = decodeListCursor(cursor)
+      if (decoded === undefined || decoded.sort !== sort) {
+        throw new Error('list_workers: cursor 无效或与 sort 不匹配')
+      }
+      pageRows = rows.filter((row) => row.sortAt < decoded.at
+        || (row.sortAt === decoded.at && row.sessionId.localeCompare(decoded.sessionId) > 0))
+    }
     const effectiveLimit = Number.isInteger(limit) && limit > 0
       ? Math.min(limit, LIST_WORKERS_MAX_LIMIT)
       : LIST_WORKERS_DEFAULT_LIMIT
-    return { workers: rows.slice(0, effectiveLimit), total, archivedKnown }
+    const workersPage = pageRows.slice(0, effectiveLimit)
+    /**
+     * 取「只渲染前 shown 条」时下一页的游标。
+     *
+     * 12k 截断会把 pageRows 尾部整块丢掉；游标必须落在真正渲染的最后一条，
+     * 不能继续用 limit 条的位置，否则中间记录永远不会出现在任何一页。
+     *
+     * @param {number} shown - 实际渲染条数
+     * @returns {string | undefined} 下一页游标
+     */
+    const cursorFor = (shown) => {
+      if (shown <= 0 || shown >= pageRows.length) return undefined
+      const last = pageRows[shown - 1]
+      return encodeListCursor({ sort, at: last.sortAt, sessionId: last.sessionId })
+    }
+    const nextCursor = pageRows.length > effectiveLimit ? cursorFor(effectiveLimit) : undefined
+    return {
+      workers: workersPage.map(({ sortAt: _sortAt, ...row }) => row),
+      total,
+      archivedKnown,
+      includeRetired: includeRetired === true,
+      cursorFor,
+      ...nextCursor === undefined ? {} : { nextCursor },
+    }
+  }
+
+  /**
+   * 编码 keyset cursor（base64url JSON）。
+   *
+   * @param {{ sort: string, at: number, sessionId: string }} cursor - 游标
+   * @returns {string} 不透明字符串
+   */
+  function encodeListCursor(cursor) {
+    return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url')
+  }
+
+  /**
+   * 解码 keyset cursor；坏游标返回 undefined，由调用方报错。
+   *
+   * @param {string} value - 不透明字符串
+   * @returns {{ sort: string, at: number, sessionId: string } | undefined} 游标
+   */
+  function decodeListCursor(value) {
+    if (typeof value !== 'string' || value === '') return undefined
+    try {
+      const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
+      if (parsed === null || typeof parsed !== 'object') return undefined
+      if (typeof parsed.at !== 'number' || typeof parsed.sessionId !== 'string') return undefined
+      if (parsed.sort !== 'recent' && parsed.sort !== 'registered') return undefined
+      return { sort: parsed.sort, at: parsed.at, sessionId: parsed.sessionId }
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * 收集安全线不能裁的 worker 会话 id。
+   *
+   * protected = 挂 active 卡 ∪ 有活 agent ∪ 有 open turn（含用户下钻） ∪ 有
+   * `retiredAt` 的记录。`inflight` 只记 leader 派出的轮次，不能单独当「在跑」。
+   *
+   * 任何保护来源读失败都必须返回 null（fail closed）：空集合会被登记表理解成
+   * 「没有保护对象」，从而裁掉仍有活 agent / 挂卡的记录。
+   *
+   * @returns {Promise<Set<string> | null>} 会话 id 集合；保护集合不可读时为 null
+   */
+  async function collectProtectedWorkerIds() {
+    if (workers === undefined || typeof workers.list !== 'function') {
+      logger('dsh-leader-agent: 安全线缺少 worker 登记表，保护集合不可读，跳过裁剪')
+      return null
+    }
+    try {
+      const records = await workers.list()
+      const ids = new Set()
+      const liveAgents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+      for (const record of records) {
+        if (record.retiredAt !== undefined) ids.add(record.childId)
+        const session = typeof workerSessions.get === 'function' ? workerSessions.get(record.childId) : undefined
+        const agent = session?.agent
+          ?? (typeof liveAgents?.get === 'function' ? liveAgents.get(record.childId) : undefined)
+        if (agent !== undefined) ids.add(record.childId)
+      }
+      // 复用名册的绑定读法，兼容只提供 listCardBindings 的装配；逐条读只在
+      // 没有批量读盘时才发生，且和名册一样受 resolver 的回落规则约束。
+      const bindingsFor = await cardBindingsResolver()
+      if (bindingsFor !== undefined) {
+        for (const record of records) {
+          const bindings = await bindingsFor(record.childId)
+          if (!Array.isArray(bindings)) {
+            throw new Error(`card bindings for ${record.childId} is not an array`)
+          }
+          if (bindings.some((binding) => binding.status === 'active')) ids.add(record.childId)
+        }
+      }
+      for (const workerId of openTurns.keys()) ids.add(workerId)
+      return ids
+    } catch (error) {
+      logger(`dsh-leader-agent: 安全线保护集合不可读，跳过裁剪：${error instanceof Error ? error.message : String(error)}`)
+      return null
+    }
+  }
+
+  /**
+   * 记录一次 worker 活跃，按会话节流到 5 秒。
+   *
+   * 用户下钻的回合不在 `inflight` 里，必须从 `turn/end` 单独记；否则名册排序与
+   * 安全线会把用户常聊的 worker 当成最久没动的。
+   *
+   * @param {string} sessionId - 会话 id
+   * @returns {void}
+   */
+  function touchActive(sessionId) {
+    if (typeof workerSessions.isWorkerSession === 'function'
+      && !workerSessions.isWorkerSession(sessionId)) return
+    const nowMs = now()
+    const last = activeWriteAt.get(sessionId) ?? 0
+    if (nowMs - last < ACTIVE_WRITE_THROTTLE_MS) return
+    if (typeof workers.markActive !== 'function') return
+    activeWriteAt.set(sessionId, nowMs)
+    void workers.markActive(sessionId, nowMs).catch((error) => {
+      logger(`dsh-leader-agent: worker ${sessionId} 的活跃时间落盘失败：${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+
+  /**
+   * 改 worker 的显示名与手写标签。
+   *
+   * 与 `message_worker` 同一套归属校验：leader 身份、登记表里有这条记录、父会话
+   * 是调用方。`card#` 命名空间由关卡自动维护，`updateWorker` 的标签校验会拒绝
+   * 手写；这里不额外开例外。不唤醒 worker、不产生模型调用。
+   *
+   * 名字先写登记表（通知与名册的真源）；live worker 再顺手改会话标题，冷 worker
+   * 只改登记表，等下次恢复/打开时由宿主标题面显示旧名——不为了改名唤醒它。
+   *
+   * @param {object} options - 调用参数
+   * @param {object} options.parent - 调用方 leader agent
+   * @param {string} options.sessionId - worker 会话 id
+   * @param {string} [options.name] - 新的显示名
+   * @param {string[]} [options.add] - 要加的标签
+   * @param {string[]} [options.remove] - 要删的标签
+   * @returns {Promise<{ sessionId: string, name: string, tags: string[] }>} 更新后的名字与标签
+   */
+  async function updateWorker({ parent, sessionId, name, add = [], remove = [] }) {
+    await assertLeader(parent, {
+      pending: 'update_worker: 项目注册表尚未读出，无法确认 leader 身份，暂不能改 worker',
+      refused: 'update_worker: 只有项目 leader 能改 worker——这个会话已不是任何项目的 leader',
+    })
+    if (typeof sessionId !== 'string' || sessionId.trim() === '') {
+      throw new Error('update_worker: sessionId 必须是非空字符串')
+    }
+    if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) {
+      throw new Error('update_worker: name 必须是非空字符串')
+    }
+    if (!Array.isArray(add) || !Array.isArray(remove)
+      || add.some((tag) => typeof tag !== 'string') || remove.some((tag) => typeof tag !== 'string')) {
+      throw new Error('update_worker: add/remove 必须是字符串数组')
+    }
+    if (name === undefined && add.length === 0 && remove.length === 0) {
+      throw new Error('update_worker: 至少给 name、add 或 remove')
+    }
+    const worker = await workers.get(sessionId) ?? owners.get(sessionId)
+    if (worker === undefined) {
+      throw new Error(`update_worker: 没有会话 ${sessionId} 的派工记录，它不是本协调体系派出的 worker`)
+    }
+    if (worker.parentSessionId !== parent.id) {
+      throw new Error('update_worker: 该 worker 是别的会话派的，不能跨会话改它')
+    }
+    const displayName = name === undefined ? undefined : normalizeWorkerName(name)
+    const updated = await workers.updateWorker(sessionId, {
+      ...displayName === undefined ? {} : { name: displayName },
+      add,
+      remove,
+    })
+    if (updated === undefined) {
+      throw new Error(`update_worker: 没有会话 ${sessionId} 的派工记录，无法更新`)
+    }
+    const owned = owners.get(sessionId)
+    if (owned !== undefined) owned.name = updated.name
+    const running = inflight.get(sessionId)
+    if (running !== undefined) running.name = updated.name
+    // 名字的登记表真源已经落盘；标题只是呈现，冷 worker 不为改名唤醒。
+    if (displayName !== undefined
+      && typeof workerSessions.get === 'function'
+      && workerSessions.get(sessionId) !== undefined) {
+      try {
+        workerSessions.present(sessionId, { name: displayName })
+      } catch (error) {
+        logger(`dsh-leader-agent: worker ${sessionId} 的会话标题改名失败，登记表名字已更新：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    return { sessionId, name: updated.name, tags: updated.tags }
   }
 
   /**
@@ -947,6 +1117,7 @@ export function createDispatcher({
       pending: 'message_worker: 项目注册表尚未读出，无法确认 leader 身份，暂不能给 worker 发消息',
       refused: 'message_worker: 只有项目 leader 能给 worker 发消息——这个会话已不是任何项目的 leader（换下的 leader 降级为项目里的普通会话）',
     })
+    const renamedTo = name === undefined ? undefined : normalizeWorkerName(name)
     // 卡门禁：在跑的 worker 也不能被拉去干别的卡，否则同一条会话会把两卡的
     // 产物混在一起。返回的 active 绑定同时用来判断这次是不是换了角色（换卡/换槽位）。
     const activeBindings = await assertCardGateOpen(sessionId, cardId)
@@ -959,7 +1130,7 @@ export function createDispatcher({
     if (worker.parentSessionId !== parent.id) {
       throw new Error('message_worker: 该 worker 是别的会话派的，不能跨会话给它发消息')
     }
-    const displayName = name ?? (typeof worker.name === 'string' ? worker.name : sessionId)
+    const displayName = renamedTo ?? (typeof worker.name === 'string' ? worker.name : sessionId)
     // 复用承接新角色时，槽位默认模型要像派工那样生效：卡门禁拿到的绑定给出本次
     // 槽位，与登记表里的上次指派比对。同卡同槽续聊不重置——否则 leader 显式换过
     // 的 route 会被下一条追问悄悄改回默认。
@@ -1036,7 +1207,7 @@ export function createDispatcher({
       delivered = await workerSessions.send({
         sessionId,
         text: message,
-        name,
+        name: renamedTo,
         parentSessionId: parent.id,
         messageId,
         signal,
@@ -1089,9 +1260,12 @@ export function createDispatcher({
     } catch (error) {
       logger(`dsh-leader-agent: worker ${sessionId} 的最后使用时刻落盘失败：${error instanceof Error ? error.message : String(error)}`)
     }
-    if (name !== undefined) {
+    if (renamedTo !== undefined) {
       try {
-        await workers.rename(sessionId, name)
+        await workers.rename(sessionId, renamedTo)
+        const owned = owners.get(sessionId)
+        if (owned !== undefined) owned.name = renamedTo
+        record.name = renamedTo
       } catch (error) {
         // 消息已经投进 worker 了，改名落盘失败不该让调用方以为投递失败。
         logger(`dsh-leader-agent: worker ${sessionId} 登记表改名失败：${error instanceof Error ? error.message : String(error)}`)
@@ -1187,14 +1361,18 @@ export function createDispatcher({
    * @param {string} [options.slot] - 要绑的槽位名；与 `cardId` 成对
    * @param {string} [options.model] - 显式模型（`provider/model` 或裸模型 id）
    * @param {string} [options.effort] - 显式 reasoning effort
-   * @param {string} [options.force] - 名册到顶时的逃逸理由；非空才放行新建
+   * @param {string[]} [options.tags] - 出生标签（与 update_worker 同规则）
    * @param {AbortSignal} options.signal - 取消信号
    * @returns {Promise<object>} 派工记录
    */
-  async function dispatch({ parent, name, cardId, slot, force, model, effort, signal }) {
+  async function dispatch({ parent, name, cardId, slot, tags, model, effort, signal }) {
+    const normalizedName = normalizeWorkerName(name)
     // 绑定参数成对出现：只给一半会让调用方以为绑上了，实际什么都没发生。
     if ((cardId === undefined) !== (slot === undefined)) {
       throw new Error('spawn_worker: cardId 与 slot 必须成对传入（要绑卡就两者都给，不绑就都不给）')
+    }
+    if (tags !== undefined && !Array.isArray(tags)) {
+      throw new Error('spawn_worker: tags 必须是字符串数组')
     }
     // 派工是唯一会真的拉起一个会话的操作，身份判定必须比工具面严一档。
     await assertLeader(parent, {
@@ -1212,48 +1390,10 @@ export function createDispatcher({
     // 绑卡前先校验归属与状态：跨项目写会污染对方的看板与上下文，已关闭的卡绑上去
     // 会绕过投递门禁。校验放在建会话之前，被拒时磁盘上连会话都不会留下。
     if (cardId !== undefined) await assertCardAssignable(cardId, parent)
-    // 名册上限按项目算：到顶先劝复用——已派出的 worker 都能冷恢复，新建只在确实需要
-    // 一条干净上下文时才值得。`force` 非空是明确的逃逸声明，理由随工具调用进
-    // 会话历史，可审计。
-    if (typeof force !== 'string' || force.trim() === '') {
-      const roster = await describeRoster(parent.id)
-      if (roster !== null && roster.total >= activeWorkerLimit) {
-        const candidates = roster.idle.slice(0, 10)
-        const bound = roster.bound.slice(0, 10)
-        // 最近新建的那条单独标出来：它可能还带着最近的上下文，优先复用更旧的。
-        // 只标一条，不把最新的一批重新包装成推荐候选。
-        const newest = roster.newest
-        const candidateIds = new Set(candidates.map((item) => item.childId))
-        const recentOutside = newest !== undefined && !candidateIds.has(newest.childId)
-        const lines = [
-          `spawn_worker: 本项目未归档的 worker 已达上限 ${activeWorkerLimit}，本次未新建。`,
-          candidates.length === 0
-            ? '当前没有可复用的 worker（都在跑，或都挂着未完成的卡）：等它们结算，或关闭手上的卡释放执行者。'
-            : `推荐复用（最久未用优先；当前不在跑、也没挂未完成的卡；用 message_worker 投递新简报即可，可带 rename 换角色）：\n${
-              candidates.map((item) => {
-                const line = candidateLine(item)
-                return item.childId === newest?.childId
-                  ? `${line}（最近新建，保留上下文；优先复用前面的旧 worker）`
-                  : line
-              }).join('\n')
-            }`,
-          bound.length === 0
-            ? ''
-            : `挂着未完成卡、不能接新活的 worker（先 update_card 把卡标 done / archived，槽位会自动释放）：\n${
-              bound.map((item) => `- ${item.childId} ${item.name ?? item.label ?? ''}：${
-                item.cards.map((card) => `#${card.number} ${card.title}（cardId: ${card.cardId}，槽位 ${card.slot}）`).join('、')
-              }`.trimEnd()).join('\n')
-            }`,
-          recentOutside
-            ? `最近新建、建议保留上下文的 worker（不要为了腾名额复用）：\n- ${newest.childId} ${newest.name ?? newest.label ?? ''}（registeredAt=${
-              new Date(newest.registeredAt ?? 0).toISOString()
-            }）`.trimEnd()
-            : '',
-          '确实要新建：传 force 说明为什么现有 worker 都不适合。',
-        ]
-        throw new Error(lines.filter((line) => line !== '').join('\n'))
-      }
-    }
+    // 出生标签在建会话前校验：坏标签不能先建一个会话再回滚。
+    const birthTags = tags === undefined || tags.length === 0
+      ? []
+      : applyManualTags([], { add: tags }).tags
     // worker 的工作目录由项目决定：leader 不能指定 worker 跑在哪，也不该让
     // worker 跑到项目外面去。项目目录是绝对路径，worker 会话直接采用。
     const cwd = resolveWorkerCwd?.(parent.id)
@@ -1269,6 +1409,10 @@ export function createDispatcher({
       effort,
       signal,
     })
+    // 安全线的保护集合在派工前算好：登记表是纯存储层，自己读不到卡片/活 agent/
+    // open turn。超过 maxWorkers 时只裁不受保护的记录。新 childId 在 spawn 前
+    // 还不存在，必须等建完会话后再补进去；否则它会是唯一候选、被自己裁掉。
+    const protectedIds = await collectProtectedWorkerIds()
     // 「呈现」（改名）推到绑定成功之后：改名会追加 `session/title` 事件、让会话
     // 在磁盘上 materialize，先做就没有东西可回滚了。
     //
@@ -1276,33 +1420,19 @@ export function createDispatcher({
     // worker 在后台跑，需要审批的调用没人应答。
     const { sessionId: childId, permission } = await workerSessions.spawn({
       cwd,
-      name,
+      name: normalizedName,
       signal,
       permissionFrom: parent.session,
       deferPresentation: true,
       ...modelChoice === undefined ? {} : { selection: modelChoice.selection },
     })
-    // 绑卡必须在返回前完成：leader 接下来投递的第一条消息就该带着角色与卡片事实。
-    // 绑不上就销毁刚建的会话——它还没 materialize，磁盘上不会留下半成品。
-    if (cardId !== undefined && slot !== undefined) {
-      if (typeof bindCardSlot !== 'function') {
-        await workerSessions.dispose(childId, 'rollback')
-        throw new Error('dsh-leader-agent: 当前装配没有提供 bindCardSlot，无法在派工时绑卡')
-      }
-      try {
-        await bindCardSlot({ cardId, slot, sessionId: childId })
-      } catch (error) {
-        await workerSessions.dispose(childId, 'rollback')
-        throw error
-      }
-    }
-    workerSessions.present(childId, { name })
     const agentOptions = modelChoice?.selection
     const record = {
       childId,
       parentSessionId: parent.id,
       parent,
-      name,
+      name: normalizedName,
+      tags: birthTags,
       startedAt: Date.now(),
       // worker 以什么权限跑要跟着派工结果回去：继承到完全权限时，用户在派工
       // 那一刻就该知道，而不是事后翻 worker 的会话日志。
@@ -1316,7 +1446,7 @@ export function createDispatcher({
     // 先记本进程归属，再落登记表：落盘失败时同轮投递仍然可用（见 `owners`）。
     owners.set(childId, {
       parentSessionId: parent.id,
-      name,
+      name: normalizedName,
       assignment: { cardId: cardId ?? null, slot: slot ?? null },
       ...agentOptions === undefined ? {} : {
         model: `${agentOptions.provider}/${agentOptions.model}`,
@@ -1324,25 +1454,79 @@ export function createDispatcher({
         modelSource: modelChoice.source,
       },
     })
-    // 派工落登记表：leader 可能在任何时刻（含本进程重启后）续聊，归属与父会话
-    // 映射不能只活在内存里。任务正文此时还没有，等 `message` 投递后才有。
-    // 模型选择一并落盘：冷恢复要按它还原 route（rc.2 的 resume 不从会话日志取）。
+    // 登记先于绑卡/呈现：登记失败时还没有卡槽与半成品会话要回滚。
+    // 保护集合不可读时 skipTrim，不能把空集合当成「无保护」。
+    const protectedForRegister = protectedIds === null
+      ? null
+      : new Set(protectedIds).add(childId)
     try {
       await workers.register({
         childId: record.childId,
         parentSessionId: parent.id,
-        name,
+        name: normalizedName,
+        tags: birthTags,
         // 记下派工时的指派：续聊复用换卡/换槽位时，要靠它判断是不是新角色。
         assignment: { cardId: cardId ?? null, slot: slot ?? null },
         ...agentOptions === undefined ? {} : {
           agentOptions: { ...agentOptions },
           modelSource: modelChoice.source,
         },
-      })
+      }, protectedForRegister === null ? { skipTrim: true } : { protectedIds: protectedForRegister })
     } catch (error) {
-      logger(`dsh-leader-agent: worker ${record.childId} 登记失败，续聊与归属查询会落空：${error instanceof Error ? error.message : String(error)}`)
+      await rollbackSpawn(childId)
+      throw new Error(`spawn_worker: worker 登记失败，已回滚：${error instanceof Error ? error.message : String(error)}`)
+    }
+    // 绑卡必须在返回前完成：leader 接下来投递的第一条消息就该带着角色与卡片事实。
+    // 绑不上就销毁刚建的会话并撤掉登记——它还没 materialize，磁盘上不会留下半成品。
+    if (cardId !== undefined && slot !== undefined) {
+      if (typeof bindCardSlot !== 'function') {
+        await rollbackSpawn(childId)
+        throw new Error('dsh-leader-agent: 当前装配没有提供 bindCardSlot，无法在派工时绑卡')
+      }
+      try {
+        await bindCardSlot({ cardId, slot, sessionId: childId })
+      } catch (error) {
+        await rollbackSpawn(childId)
+        throw error
+      }
+    }
+    try {
+      workerSessions.present(childId, { name: normalizedName })
+    } catch (error) {
+      await rollbackSpawn(childId)
+      throw error
     }
     return record
+  }
+
+  /**
+   * 派工失败时按反向顺序清理：卡槽、登记、本进程 owners、会话。
+   *
+   * 每一步都 best-effort：前一步失败不能阻止后面的清理，但都要留下日志。漏掉
+   * 卡槽会留下指向已销毁 worker 的死引用；漏掉登记会让重启后找不到它。
+   *
+   * @param {string} childId - 刚建的 worker 会话 id
+   * @returns {Promise<void>} 清理完成
+   */
+  async function rollbackSpawn(childId) {
+    owners.delete(childId)
+    if (typeof detachCardSlot === 'function') {
+      try {
+        await detachCardSlot(childId)
+      } catch (error) {
+        logger(`dsh-leader-agent: 派工回滚摘卡失败 ${childId}：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    try {
+      await workers.remove(childId)
+    } catch (error) {
+      logger(`dsh-leader-agent: 派工回滚删登记失败 ${childId}：${error instanceof Error ? error.message : String(error)}`)
+    }
+    try {
+      await workerSessions.dispose(childId, 'rollback')
+    } catch (error) {
+      logger(`dsh-leader-agent: 派工回滚销毁会话失败 ${childId}：${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /**
@@ -1372,7 +1556,7 @@ export function createDispatcher({
       if (disposed.has(sessionId)) continue
       items.push({
         sessionId,
-        name: record.name ?? sessionId,
+        name: byId.get(sessionId)?.name ?? record.name ?? sessionId,
         parentSessionId: record.parentSessionId,
         parentAgent: record.parent,
         runStartedAt: record.startedAt,
@@ -1702,6 +1886,7 @@ export function createDispatcher({
       case 'turn/end': {
         const turn = openTurns.get(sessionId)
         openTurns.delete(sessionId)
+        touchActive(sessionId)
         // 宿主会接住并记下观察者的异常，但那条日志混在宿主日志里查不出来源；自己接住，
         // 才能把「回报没送到」记成这条链上的失败。
         return settleTurn(sessionId, event.data?.reason, turn).catch((error) => {
@@ -1770,6 +1955,7 @@ export function createDispatcher({
     message,
     transcript,
     listWorkers,
+    updateWorker,
 
     /**
      * 立刻扫一遍巡查（不等下一拍）。

@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { createCardStore } from '../src/host/cards/store.js'
 import { createBundleTools } from '../src/host/index.js'
 import { SPEC_PAGE_CHARS } from '../src/host/cards/card-list-view.js'
+import { applyCardTag } from '../src/host/worker-tags.js'
 import {
   createCreateCardTool,
   createUpdateCardTool,
@@ -21,9 +22,10 @@ import {
  * @param {object} [options] - worker 判定与卡片绑定
  * @param {(sessionId: string | undefined) => boolean} [options.isWorkerSession] - worker 判定
  * @param {(sessionId: string) => Promise<object[]>} [options.cardBindingsOf] - 会话的卡片绑定
+ * @param {object} [options.workers] - worker 登记表假件（关卡自动打标用）
  * @returns {Promise<{ home: string, store: object, tools: Record<string, object> }>} 工具集、存储与 home 目录
  */
-async function createTools(resolveProject, canWrite, { isWorkerSession, cardBindingsOf, logger } = {}) {
+async function createTools(resolveProject, canWrite, { isWorkerSession, cardBindingsOf, workers, logger } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'dsh-leader-agent-cardtools-'))
   // 可控时钟：卡片排序按更新时间戳，两次写入落在同一毫秒会退回插入序，
   // 断言「最近更新的排前面」就成了碰运气的 flaky 用例。
@@ -34,7 +36,7 @@ async function createTools(resolveProject, canWrite, { isWorkerSession, cardBind
     store,
     tools: {
       create_card: createCreateCardTool({ store, resolveProject, canWrite, logger }),
-      update_card: createUpdateCardTool({ store, resolveProject, canWrite, isWorkerSession, cardBindingsOf, logger }),
+      update_card: createUpdateCardTool({ store, resolveProject, canWrite, isWorkerSession, cardBindingsOf, workers, logger }),
       list_cards: createListCardsTool({ store, resolveProject }),
       read_card: createReadCardTool({ store, resolveProject, isWorkerSession, cardBindingsOf }),
     },
@@ -1674,4 +1676,285 @@ test('查卡结果带槽位会话的活性附注，只算本次返回的卡上�
   } finally {
     await rm(home, { recursive: true, force: true })
   }
+})
+
+/**
+ * 造一个关卡打标用的 worker 登记表假件。
+ *
+ * @returns {{ calls: object[], workers: object }} 调用记录与假件
+ */
+function makeTaggingWorkers() {
+  const records = new Map([
+    ['worker-1', { childId: 'worker-1', parentSessionId: 'session-1' }],
+    ['worker-other', { childId: 'worker-other', parentSessionId: 'leader-other' }],
+  ])
+  const calls = []
+  return {
+    calls,
+    workers: {
+      async get(sessionId) {
+        return records.get(sessionId)
+      },
+      async addCardTag(sessionId, tag) {
+        calls.push({ sessionId, tag })
+        return { tags: [tag], dropped: [] }
+      },
+    },
+  }
+}
+
+test('关卡给本项目的 worker 打 card# 标签，用最终标题', async () => {
+  const { calls, workers } = makeTaggingWorkers()
+  const project = { id: 'project-a', leaderSessionId: 'session-1', retiredLeaderSessionIds: [] }
+  const { home, tools } = await createTools(
+    async () => project,
+    () => true,
+    { isWorkerSession: (id) => id === 'worker-1', workers },
+  )
+  try {
+    const created = (await tools.create_card.execute({
+      title: '旧标题',
+      projectId: 'project-a',
+      slots: { dev: { sessionId: 'worker-1' } },
+      links: [{ label: 'PR', url: 'https://github.com/owner/repo/pull/1' }],
+    }, exec)).card
+    const result = await tools.update_card.execute({
+      id: created.id,
+      title: '实现登录页',
+      status: 'done',
+    }, exec)
+    assert.deepEqual(calls, [{ sessionId: 'worker-1', tag: 'card#1:dev 实现登录页' }])
+    assert.equal(result.warnings, undefined)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('关卡 tagClosedCard 写入超字节预算时 warning 且保留原标签', async () => {
+  const family = '👨‍👩‍👧‍👦'
+  const original = ['x'.repeat(30)]
+  const record = { childId: 'worker-1', parentSessionId: 'session-1', name: '测试工', tags: [...original] }
+  const workers = {
+    async get(sessionId) {
+      return sessionId === 'worker-1' ? record : undefined
+    },
+    async addCardTag(sessionId, tag) {
+      const result = applyCardTag(record.tags, tag)
+      record.tags = result.tags
+      return result
+    },
+  }
+  const project = { id: 'project-a', leaderSessionId: 'session-1', retiredLeaderSessionIds: [] }
+  const { home, tools } = await createTools(
+    async () => project,
+    () => true,
+    { isWorkerSession: (id) => id === 'worker-1', workers },
+  )
+  try {
+    const created = (await tools.create_card.execute({
+      title: '任务',
+      projectId: 'project-a',
+      slots: { dev: { sessionId: 'worker-1' } },
+    }, exec)).card
+    const updated = await tools.update_card.execute({
+      id: created.id,
+      title: family.repeat(30),
+      status: 'done',
+    }, exec)
+    assert.ok(updated.warnings.some((line) => line.includes('测试工') && line.includes('工作标签写入失败') && line.includes('65 字形簇 / 619 字节')))
+    assert.deepEqual(record.tags, original)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('关卡打标 warning：空名字与纯空白名字回落 sessionId，不生成空括号', async () => {
+  for (const name of ['', '   ']) {
+    const record = { childId: 'worker-1', parentSessionId: 'session-1', name }
+    const workers = {
+      async get(sessionId) {
+        return sessionId === 'worker-1' ? record : undefined
+      },
+      async addCardTag() {
+        throw new Error('磁盘满')
+      },
+    }
+    const project = { id: 'project-a', leaderSessionId: 'session-1', retiredLeaderSessionIds: [] }
+    const { home, tools } = await createTools(
+      async () => project,
+      () => true,
+      { isWorkerSession: (id) => id === 'worker-1', workers },
+    )
+    try {
+      const created = (await tools.create_card.execute({
+        title: '任务',
+        projectId: 'project-a',
+        slots: { dev: { sessionId: 'worker-1' } },
+      }, exec)).card
+      const result = await tools.update_card.execute({ id: created.id, status: 'done' }, exec)
+      const warning = result.warnings.find((line) => line.includes('工作标签写入失败'))
+      assert.ok(warning.includes('worker worker-1 的工作标签写入失败'), warning)
+      assert.doesNotMatch(warning, /worker （/)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('关卡打标跳过非 worker 与别项目 worker，并把 warning 交给 update_card', async () => {
+  const { calls, workers } = makeTaggingWorkers()
+  const project = { id: 'project-a', leaderSessionId: 'session-1', retiredLeaderSessionIds: [] }
+  const { home, tools } = await createTools(
+    async () => project,
+    () => true,
+    { isWorkerSession: (id) => id === 'worker-1' || id === 'worker-other', workers },
+  )
+  try {
+    const created = (await tools.create_card.execute({
+      title: '任务',
+      projectId: 'project-a',
+      slots: { dev: { sessionId: 'worker-other' }, review: { sessionId: 'not-a-worker' } },
+    }, exec)).card
+    const result = await tools.update_card.execute({ id: created.id, status: 'done' }, exec)
+    assert.deepEqual(calls, [])
+    assert.ok(result.warnings.some((warning) => warning.includes('不是本协调体系的 worker')))
+    assert.ok(result.warnings.some((warning) => warning.includes('不属于这张卡所在项目')))
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('关卡打标失败只给 warning，不阻断关卡', async () => {
+  const workers = {
+    async get() {
+      return { childId: 'worker-1', parentSessionId: 'session-1' }
+    },
+    async addCardTag() {
+      throw new Error('磁盘满')
+    },
+  }
+  const project = { id: 'project-a', leaderSessionId: 'session-1', retiredLeaderSessionIds: [] }
+  const { home, tools } = await createTools(
+    async () => project,
+    () => true,
+    { isWorkerSession: (id) => id === 'worker-1', workers },
+  )
+  try {
+    const created = (await tools.create_card.execute({
+      title: '任务',
+      projectId: 'project-a',
+      slots: { dev: { sessionId: 'worker-1' } },
+    }, exec)).card
+    const result = await tools.update_card.execute({ id: created.id, status: 'done' }, exec)
+    assert.equal(result.card.status, 'done')
+    assert.ok(result.warnings.some((warning) => warning.includes('工作标签写入失败')))
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('关卡打标：无项目 leader、无派工记录、旧标签被挤掉都只给 warning', async () => {
+  const records = new Map([['worker-1', { childId: 'worker-1', parentSessionId: 'session-1', name: '测试工' }]])
+  const calls = []
+  let dropped = false
+  const workers = {
+    async get(sessionId) {
+      return records.get(sessionId)
+    },
+    async addCardTag(sessionId, tag) {
+      calls.push({ sessionId, tag })
+      if (dropped) return { tags: [tag], dropped: ['card#0:dev 旧卡'] }
+      return { tags: [tag], dropped: [] }
+    },
+  }
+  const project = { id: 'project-a', leaderSessionId: 'session-1', retiredLeaderSessionIds: [] }
+  const { home, tools } = await createTools(async () => project, () => true, {
+    isWorkerSession: (id) => id === 'worker-1' || id === 'missing',
+    workers,
+  })
+  try {
+    const created = (await tools.create_card.execute({
+      title: '任务',
+      projectId: 'project-a',
+      slots: { dev: { sessionId: 'worker-1' }, review: { sessionId: 'missing' } },
+    }, exec)).card
+    const result = await tools.update_card.execute({ id: created.id, status: 'done' }, exec)
+    assert.ok(result.warnings.some((warning) => warning.includes('没有派工记录')))
+    dropped = true
+    const second = (await tools.create_card.execute({
+      title: '第二张',
+      projectId: 'project-a',
+      slots: { dev: { sessionId: 'worker-1' } },
+    }, exec)).card
+    const result2 = await tools.update_card.execute({ id: second.id, status: 'done' }, exec)
+    assert.ok(result2.warnings.some((warning) => warning.includes('测试工（worker-1）') && warning.includes('旧 card 标签被挤掉') && warning.includes('字形簇 /') && warning.includes('字节') && warning.includes('预算 200 字形簇 / 600 字节')))
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('关卡打标：项目没有 leader 信息时只给 warning', async () => {
+  const workers = {
+    async get() {
+      return { childId: 'worker-1', parentSessionId: 'session-1' }
+    },
+    async addCardTag() {
+      throw new Error('不该被调用')
+    },
+  }
+  const { home, tools } = await createTools(undefined, () => true, {
+    isWorkerSession: (id) => id === 'worker-1',
+    workers,
+  })
+  try {
+    const created = (await tools.create_card.execute({
+      title: '任务',
+      projectId: 'project-a',
+      slots: { dev: { sessionId: 'worker-1' } },
+    }, exec)).card
+    const result = await tools.update_card.execute({ id: created.id, status: 'done' }, exec)
+    assert.ok(result.warnings.some((warning) => warning.includes('没有项目 leader 信息')))
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('关卡打标：极端卡号/超长槽位生成失败时只给 warning', async () => {
+  const slot = 's'.repeat(32)
+  const existing = {
+    id: 'card-1',
+    number: '9999999999999999',
+    title: '任务',
+    status: 'active',
+    projectId: 'project-a',
+    slots: { [slot]: { sessionId: 'worker-1' } },
+    links: [{ label: 'PR', url: 'https://github.com/o/r/pull/1' }],
+    revision: 0,
+  }
+  const store = {
+    async get() {
+      return existing
+    },
+    async update(input) {
+      return { ...existing, ...input, slots: {} }
+    },
+  }
+  const workers = {
+    async get() {
+      return { childId: 'worker-1', parentSessionId: 'leader-1' }
+    },
+    async addCardTag() {
+      throw new Error('不该被调用')
+    },
+  }
+  const tool = createUpdateCardTool({
+    store,
+    resolveProject: async () => ({ id: 'project-a', leaderSessionId: 'leader-1', retiredLeaderSessionIds: [] }),
+    canWrite: () => true,
+    isWorkerSession: (id) => id === 'worker-1',
+    cardBindingsOf: async () => [],
+    workers,
+  })
+  const result = await tool.execute({ id: 'card-1', status: 'done' }, { agent: { id: 'leader-1' } })
+  assert.ok(result.warnings.some((warning) => warning.includes('工作标签生成失败')))
 })

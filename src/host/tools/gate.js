@@ -24,6 +24,7 @@ export const LEADER_ONLY_TOOLS = Object.freeze([
   'list_worker_models',
   'list_workers',
   'spawn_worker',
+  'update_worker',
   'message_worker',
   'read_worker_session',
 ])

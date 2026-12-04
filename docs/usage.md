@@ -37,17 +37,18 @@ worker 是普通会话，在项目树下有自己的行，可直接打开输入�
 
 派工前用 `list_worker_models` 查 route：不传参列 provider，给 `provider` 列 model，再给 `model` 列 reasoning effort（查 effort 必须同时给 `provider`）。列表可见不等于可调用，预检失败会拒绝派工。
 
-worker 已在跑时，`message_worker` 也能带 `model` / `effort`，与消息同一次生效；裸模型 id 沿用 worker 当前 provider，换卡或换槽位承接新角色时按新槽位默认重选。同卡同槽续聊保持当前模型；读不到 worker 当前 route 时拒绝换模型，需要重新派工并指定 `model`。
+worker 已在跑时，`message_worker` 也能带 `model` / `effort`；裸模型 id 沿用 worker 当前 provider，换角色时按新槽位默认重选。同卡同槽续聊保持当前模型；读不到 route 时拒绝换模型，需要重新派工并指定 `model`。
 
-### worker 名册上限与复用
+### worker 名册与标签
 
-每个项目最多 50 个未归档 worker。到顶时 `spawn_worker` 不新建，而是按最久未用列出本项目的空闲 worker 供复用；挂着未完成卡的不能接。确实要新建传 `force`。
+`list_workers` ≤50 条，活跃序，支持 `tag`/`tagPrefix`/`sessionId` 与 `sort=registered` + `cursor` 翻页。关卡写≤3 张卡标签（预算不足更少；`card#42:dev 登录页`，标题 30 字截断），`card#` 不能手写。新工作默认新建，续跑才唤醒；cold 超 24h 优先新建。
 
 ## 看 worker 在做什么
 
 - **回报气泡**：出现在 Leader 会话里，点 worker 名字跳到它的会话。
 - **`read_worker_session({ sessionId, turns })`**：只读，不唤醒 worker，看它这一轮的任务、正文、工具调用与失败原因。`turns` 默认 2、最多 20，`offset` 往前翻页。
-- **`list_workers({ limit })`**：盘点本项目未归档 worker 的会话 id、名字、模型/effort、在跑状态与挂卡，按最近使用排序；只读，不唤醒 worker；只有 Leader 能查。limit 默认 20、最多 100；「在跑」只算你派出的轮次。
+- **`list_workers(...)`**：盘点 worker 的 id、模型、在跑/冷、标签与挂卡；只读；limit 1–50。
+- **`update_worker`**：名字会 trim、内部连续空白（含 NBSP/全角空格）折叠成单空格、上限 40 字形簇；增删标签；`card#` 关卡写；超预算报错保留原值。
 - **巡查**：Leader 发起的一轮超过 **15 分钟**没有回报，会收到带「【后台巡查】」前缀的提醒，附 worker 名字、挂着的卡与回看建议。它只是提醒，不是失败；本插件没有中止手段。
 
 长时间没动静时，先 `read_worker_session`，再决定继续等、用 `message_worker` 纠偏，或请人打开那个会话处理。

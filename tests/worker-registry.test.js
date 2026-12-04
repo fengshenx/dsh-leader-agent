@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { after, test } from 'node:test'
 import { cleanupTempDirs, makeTempDir } from './helpers/temp-dir.js'
 import { createWorkerRegistry } from '../src/host/worker-registry.js'
+import { formatCardTag } from '../src/host/worker-tags.js'
 
 after(cleanupTempDirs)
 
@@ -284,4 +285,191 @@ test('记录复用指派时没有这条记录就不写盘、不补登记', async
 
   assert.equal(await registry.setAssignment('child-别的', { cardId: 'card-1', slot: 'dev' }), undefined)
   assert.equal(await registry.get('child-别的'), undefined)
+})
+
+test('登记时写入 tags 与 lastActiveAt，旧记录读盘补派生字段', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home })
+  const record = await registry.register({
+    childId: 'child-1',
+    parentSessionId: 'parent-1',
+    name: '工',
+    tags: ['auth'],
+  })
+  assert.deepEqual(record.tags, ['auth'])
+  assert.equal(typeof record.lastActiveAt, 'number')
+
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  const directory = `${home}/dsh-leader-agent`
+  await mkdir(directory, { recursive: true })
+  await writeFile(`${directory}/workers.json`, JSON.stringify({
+    version: 1,
+    workers: [{ childId: 'old-1', parentSessionId: 'parent-1', name: '旧', registeredAt: 1_700_000_000_000, lastUsedAt: 1_700_000_001_000 }],
+  }), 'utf8')
+  const old = await createWorkerRegistry({ home }).get('old-1')
+  assert.deepEqual(old.tags, [])
+  assert.equal(old.lastActiveAt, 1_700_000_001_000)
+})
+
+test('markActive 更新 lastActiveAt 并清退休标记，跨实例读得到', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home })
+  await registry.register({ childId: 'child-1', parentSessionId: 'parent-1', name: '工' })
+  const { readFile, writeFile } = await import('node:fs/promises')
+  const file = `${home}/dsh-leader-agent/workers.json`
+  const stored = JSON.parse(await readFile(file, 'utf8'))
+  stored.workers[0].retiredAt = 1
+  await writeFile(file, JSON.stringify(stored), 'utf8')
+
+  const updated = await registry.markActive('child-1', 1_700_000_009_000)
+  assert.equal(updated.lastActiveAt, 1_700_000_009_000)
+  assert.equal(updated.retiredAt, undefined)
+  assert.equal((await createWorkerRegistry({ home }).get('child-1')).retiredAt, undefined)
+  assert.equal(await registry.markActive('missing', 1), undefined)
+})
+
+test('addCardTag：同身份替换标题，3 条上限，写标签 touch lastActiveAt', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home })
+  await registry.register({ childId: 'child-1', parentSessionId: 'parent-1', name: '工' })
+
+  const first = await registry.addCardTag('child-1', 'card#1:dev 一', 1_700_000_001_000)
+  assert.deepEqual(first, { tags: ['card#1:dev 一'], dropped: [] })
+  await registry.addCardTag('child-1', 'card#2:dev 二')
+  const retitled = await registry.addCardTag('child-1', 'card#1:dev 新一', 1_700_000_002_000)
+  assert.deepEqual(retitled.tags, ['card#2:dev 二', 'card#1:dev 新一'])
+  const updated = await registry.get('child-1')
+  assert.equal(updated.lastActiveAt, 1_700_000_002_000)
+
+  const third = await registry.addCardTag('child-1', 'card#3:dev 三')
+  assert.deepEqual(third.tags, ['card#2:dev 二', 'card#1:dev 新一', 'card#3:dev 三'])
+  const fourth = await registry.addCardTag('child-1', 'card#4:dev 四')
+  assert.deepEqual(fourth.tags, ['card#1:dev 新一', 'card#3:dev 三', 'card#4:dev 四'])
+  assert.deepEqual(fourth.dropped, ['card#2:dev 二'])
+  assert.equal(await registry.addCardTag('missing', 'card#1:dev 一'), undefined)
+})
+
+test('addCardTag：自动路径也拒绝超字节总量，不静默写入', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home })
+  await registry.register({
+    childId: 'child-1',
+    parentSessionId: 'parent-1',
+    name: '工',
+    tags: ['x'.repeat(30)],
+  })
+  const formatted = formatCardTag({ number: 1, slot: 'dev', title: '👨‍👩‍👧‍👦'.repeat(30) })
+  assert.equal(formatted.ok, true)
+  await assert.rejects(() => registry.addCardTag('child-1', formatted.tag), /超过 200 字形簇/)
+  assert.deepEqual((await registry.get('child-1')).tags, ['x'.repeat(30)])
+})
+
+test('updateWorker/rename：只改名不动 lastActiveAt/retiredAt，带标签才 touch', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home })
+  await registry.register({
+    childId: 'child-1',
+    parentSessionId: 'parent-1',
+    name: '旧名',
+    lastActiveAt: 111,
+    retiredAt: 222,
+  })
+
+  const renamed = await registry.rename('child-1', '改名一')
+  assert.equal(renamed.name, '改名一')
+  assert.equal((await registry.get('child-1')).lastActiveAt, 111)
+  assert.equal((await registry.get('child-1')).retiredAt, 222)
+
+  await registry.updateWorker('child-1', { name: '改名二', add: [], remove: [] }, 333)
+  assert.equal((await registry.get('child-1')).name, '改名二')
+  assert.equal((await registry.get('child-1')).lastActiveAt, 111, '只改名不能 touch')
+  assert.equal((await registry.get('child-1')).retiredAt, 222, '只改名不能清退休')
+
+  await registry.updateWorker('child-1', { add: ['auth'] }, 444)
+  assert.equal((await registry.get('child-1')).lastActiveAt, 444, '改标签才 touch')
+  assert.equal((await registry.get('child-1')).retiredAt, undefined, '改标签才清退休')
+})
+
+test('updateTags：原子增删、拒绝 card#、越界报错', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home })
+  await registry.register({ childId: 'child-1', parentSessionId: 'parent-1', name: '工' })
+
+  const added = await registry.updateTags('child-1', { add: ['auth', 'video'] })
+  assert.deepEqual(added.tags, ['auth', 'video'])
+  const removed = await registry.updateTags('child-1', { remove: ['AUTH'] })
+  assert.deepEqual(removed.tags, ['video'])
+  await assert.rejects(() => registry.updateTags('child-1', { add: ['card#1:dev 假卡'] }), /card#/)
+  await assert.rejects(() => registry.updateTags('child-1', { add: ['x'.repeat(31)] }), /超过 30 字符/)
+  assert.equal((await registry.get('child-1')).tags.length, 1, '失败的更新不能改掉旧标签')
+  assert.equal(await registry.updateTags('missing', { add: ['auth'] }), undefined)
+})
+
+test('安全线裁剪跳过 protectedIds，未保护的新记录照裁', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const warned = []
+  const registry = createWorkerRegistry({ home, maxWorkers: 2, logger: (message) => warned.push(message) })
+  await registry.register({ childId: 'child-1', parentSessionId: 'parent-1', name: '一' })
+  await registry.register({ childId: 'child-2', parentSessionId: 'parent-1', name: '二' })
+  await registry.register({ childId: 'child-3', parentSessionId: 'parent-1', name: '三' }, { protectedIds: ['child-1'] })
+  assert.notEqual(await registry.get('child-1'), undefined, 'child-1 受保护，不能裁')
+  assert.equal(await registry.get('child-2'), undefined, '最老的未保护记录应被裁')
+  assert.equal((await registry.get('child-3')).name, '三')
+
+  const guardedHome = await makeTempDir('dsh-leader-agent-registry-')
+  const guarded = createWorkerRegistry({ home: guardedHome, maxWorkers: 1, logger: (message) => warned.push(message) })
+  await guarded.register({ childId: 'a', parentSessionId: 'p', name: 'a' })
+  // 只保护旧记录：新登记记录不自动受保护，由 dispatch 在登记后把自己的 id 加进去。
+  await guarded.register({ childId: 'b', parentSessionId: 'p', name: 'b' }, { protectedIds: ['a'] })
+  assert.notEqual(await guarded.get('a'), undefined, '受保护的旧记录不能被裁')
+  assert.equal(await guarded.get('b'), undefined, '未受保护的新记录应被裁')
+})
+
+test('安全线按 lastActiveAt 裁，不按 registeredAt', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home, maxWorkers: 2 })
+  await registry.register({ childId: 'old', parentSessionId: 'parent-1', name: '旧' })
+  await registry.register({ childId: 'newer', parentSessionId: 'parent-1', name: '较新' })
+  await registry.markActive('old', Date.now() + 10_000)
+  await registry.register({ childId: 'newest', parentSessionId: 'parent-1', name: '最新' })
+  assert.notEqual(await registry.get('old'), undefined, '刚活跃过的旧记录不能被登记时间坑掉')
+  assert.equal(await registry.get('newer'), undefined)
+})
+
+test('读盘补派生字段：缺 lastUsedAt/lastActiveAt 时都回落到 registeredAt', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const directory = `${home}/dsh-leader-agent`
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  await mkdir(directory, { recursive: true })
+  await writeFile(`${directory}/workers.json`, JSON.stringify({
+    version: 1,
+    workers: [{ childId: 'x', parentSessionId: 'p', name: 'x' }],
+  }), 'utf8')
+  const record = await createWorkerRegistry({ home }).get('x')
+  assert.equal(record.lastUsedAt, 0)
+  assert.equal(record.lastActiveAt, 0)
+})
+
+test('updateWorker：名字与标签一次写，标签非法时名字也不改', async () => {
+  const home = await makeTempDir('dsh-leader-agent-registry-')
+  const registry = createWorkerRegistry({ home })
+  await registry.register({ childId: 'child-1', parentSessionId: 'parent-1', name: '旧名' })
+
+  const updated = await registry.updateWorker('child-1', { name: '新名', add: ['auth'] })
+  assert.deepEqual(updated, { name: '新名', tags: ['auth'] })
+  assert.equal((await registry.get('child-1')).name, '新名')
+
+  await assert.rejects(
+    () => registry.updateWorker('child-1', { name: '不该改', add: ['card#1:dev 假卡'] }),
+    /card#/,
+  )
+  const after = await registry.get('child-1')
+  assert.equal(after.name, '新名')
+  assert.deepEqual(after.tags, ['auth'])
+
+  const onlyName = await registry.updateWorker('child-1', { name: '只改名' })
+  assert.deepEqual(onlyName, { name: '只改名', tags: ['auth'] })
+  const onlyTags = await registry.updateWorker('child-1', { remove: ['AUTH'] })
+  assert.deepEqual(onlyTags, { name: '只改名', tags: [] })
+  assert.equal(await registry.updateWorker('missing', { name: 'x' }), undefined)
 })

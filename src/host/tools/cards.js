@@ -10,6 +10,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { normalizeHttpUrl } from '../../shared/card-links.js'
+import { TAG_TOTAL_MAX_BYTES, TAG_TOTAL_MAX_CHARS, byteLength, charLength, formatCardTag } from '../worker-tags.js'
 import {
   LIST_DEFAULT_LIMIT,
   LIST_MAX_LIMIT,
@@ -548,7 +549,78 @@ export function createCreateCardTool({ store, resolveProject, canWrite, isWorker
  * @param {(message: string) => void} [options.logger] - 评论锚点告警出口
  * @returns {object} dsh 工具定义
  */
-export function createUpdateCardTool({ store, resolveProject, canWrite, isWorkerSession, cardBindingsOf, logger = () => {} }) {
+
+/**
+ * 关卡时把工作单元写成执行者的 card 标签。
+ *
+ * 只给「登记表里确认是 worker、且 `parentSessionId` 属于这张卡项目 leader」的
+ * 会话打标；`slots` 只校验 sessionId 非空，不能当归属证明。失败不阻断关卡，
+ * 但要把 warning 交给 `update_card` 的结果——映射丢了 leader 必须看得见。
+ *
+ * @param {object} options - 选项
+ * @param {object} options.card - 更新后的卡（含最终标题）
+ * @param {object | undefined} options.slots - 更新前的槽位绑定
+ * @param {object | undefined} options.project - 卡所属项目
+ * @param {object | undefined} options.workers - worker 登记表
+ * @param {(sessionId: string) => boolean} [options.isWorkerSession] - worker 判定
+ * @param {(message: string) => void} [options.logger] - 日志
+ * @returns {Promise<string[]>} warning
+ */
+async function tagClosedCard({ card, slots, project, workers, isWorkerSession, logger = () => {} }) {
+  if (workers === undefined || typeof workers.addCardTag !== 'function' || typeof workers.get !== 'function') {
+    return []
+  }
+  const leaderIds = new Set(
+    [project?.leaderSessionId, ...(project?.retiredLeaderSessionIds ?? [])]
+      .filter((id) => typeof id === 'string' && id !== ''),
+  )
+  if (leaderIds.size === 0) {
+    return ['卡片没有项目 leader 信息，未给执行者打工作标签。']
+  }
+  const warnings = []
+  for (const [slot, binding] of Object.entries(slots ?? {})) {
+    const sessionId = binding?.sessionId
+    if (typeof sessionId !== 'string' || sessionId === '') continue
+    if (typeof isWorkerSession === 'function' && !isWorkerSession(sessionId)) {
+      warnings.push(`会话 ${sessionId} 不是本协调体系的 worker，未给它打工作标签。`)
+      continue
+    }
+    const record = await workers.get(sessionId)
+    if (record === undefined) {
+      warnings.push(`会话 ${sessionId} 没有派工记录，未给它打工作标签。`)
+      continue
+    }
+    if (!leaderIds.has(record.parentSessionId)) {
+      warnings.push(`worker ${sessionId} 不属于这张卡所在项目，未给它打工作标签。`)
+      continue
+    }
+    const rawName = typeof record.name === 'string' ? record.name.trim() : ''
+    const workerName = rawName === '' ? null : rawName
+    // 名字允许重名；带上 sessionId 才能让 leader 在两条同名 worker 的 warning 里定位。
+    // 空名/纯空白名按缺失处理，不能生成「（sessionId）」这种空括号。
+    const label = workerName === null || workerName === sessionId ? sessionId : `${workerName}（${sessionId}）`
+    const formatted = formatCardTag({ number: card.number, slot, title: card.title })
+    if (formatted.ok === false) {
+      warnings.push(`worker ${label} 的工作标签生成失败：${formatted.reason}`)
+      continue
+    }
+    try {
+      const updated = await workers.addCardTag(sessionId, formatted.tag)
+      if (Array.isArray(updated?.dropped) && updated.dropped.length > 0) {
+        const tags = Array.isArray(updated.tags) ? updated.tags : []
+        const totalChars = tags.reduce((sum, tag) => sum + charLength(tag), 0)
+        const totalBytes = tags.reduce((sum, tag) => sum + byteLength(tag), 0)
+        warnings.push(`worker ${label} 的旧 card 标签被挤掉：${updated.dropped.join('、')}（当前 ${totalChars} 字形簇 / ${totalBytes} 字节，预算 ${TAG_TOTAL_MAX_CHARS} 字形簇 / ${TAG_TOTAL_MAX_BYTES} 字节）`)
+      }
+    } catch (error) {
+      warnings.push(`worker ${label} 的工作标签写入失败：${error instanceof Error ? error.message : String(error)}`)
+      logger(`dsh-leader-agent: 关卡打标失败 ${label}：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  return warnings
+}
+
+export function createUpdateCardTool({ store, resolveProject, canWrite, isWorkerSession, cardBindingsOf, workers, logger = () => {} }) {
   return {
     name: 'update_card',
     description:
@@ -667,6 +739,7 @@ export function createUpdateCardTool({ store, resolveProject, canWrite, isWorker
         { cardId: input.id.trim(), slots, status: input.status, spec, title: input.title, kind: input.kind, sortOrder },
         { isWorkerSession, cardBindingsOf },
       )
+      const previousSlots = existing?.slots
       const kind = normalizeKind(input.kind)
       const card = await store.update({
         id: input.id.trim(),
@@ -683,10 +756,18 @@ export function createUpdateCardTool({ store, resolveProject, canWrite, isWorker
       warnCommentAnchors(logger, card, 'links', links)
       warnCommentAnchors(logger, card, 'addLinks', addLinks)
       // 关闭卡片且没有交付物链接时给软提示；warning 只观测，不另外拒绝。
-      const closing = existing?.status === 'active' && input.status === 'done'
-      const warnings = closing && (card.links?.length ?? 0) === 0
-        ? ['这张卡没有交付物链接，关闭后只剩标题。']
+      const closing = existing?.status === 'active'
+        && (input.status === 'done' || input.status === 'archived')
+      const closingDone = existing?.status === 'active' && input.status === 'done'
+      const tagWarnings = closing
+        ? await tagClosedCard({ card, slots: previousSlots, project, workers, isWorkerSession, logger })
         : []
+      const warnings = [
+        ...tagWarnings,
+        ...closingDone && (card.links?.length ?? 0) === 0
+          ? ['这张卡没有交付物链接，关闭后只剩标题。']
+          : [],
+      ]
       return warnings.length === 0 ? { card } : { card, warnings }
     },
   }

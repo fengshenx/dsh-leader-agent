@@ -13,6 +13,8 @@
  * @module dsh-leader-agent/host/tools/message-worker
  */
 
+import { normalizeWorkerName } from '../worker-name.js'
+
 /**
  * 创建 `message_worker` 工具定义。
  * @param {object} options - 工具选项
@@ -111,9 +113,7 @@ export function createMessageWorkerTool({ dispatcher }) {
       if (input.effort !== undefined && typeof input.effort !== 'string') {
         throw new Error('message_worker: effort 必须是字符串')
       }
-      const rename = typeof input.rename === 'string' && input.rename.trim() !== ''
-        ? input.rename.trim()
-        : undefined
+      const rename = input.rename === undefined ? undefined : normalizeWorkerName(input.rename)
       const cardId = typeof input.cardId === 'string' && input.cardId.trim() !== ''
         ? input.cardId.trim()
         : undefined
