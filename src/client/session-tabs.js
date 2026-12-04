@@ -109,12 +109,19 @@ body:has([data-sidebar-right-session]:not([hidden]) [data-sidebar-right-open]) .
    展开后宿主把面板的收起按钮画在面板自己的顶部条（标签栏这一行）——
    同一个开关会上下跳一行。这里把开关钉到标签栏这一行：收起时它在
    [顶部条右侧 6px、顶行内容起点]，展开后宿主的收起按钮在同一坐标接管。
-   用 fixed 是因为会话根带 overflow: hidden，普通绝对定位会被裁掉。 */
+   用 fixed 是因为会话根带 overflow: hidden，普通绝对定位会被裁掉。
+   no-drag 是必须的：这枚按钮是宿主 DOM，被几何地压在本插件的拖拽行上，
+   而 Electron 的 app-region 是几何区域、不是层叠——压上去的元素自己不声明
+   no-drag 就会被整行吞掉点击（按住还会拖走窗口）。宿主只在 macOS 给交互
+   元素兜底 no-drag（base.css 的 html[data-platform=darwin] 作用域），
+   Windows 走原生标题条没有这条兜底，所以本插件自己钉进去的宿主控件必须
+   自己声明 no-drag。 */
 [${COLUMN_ATTR}] [data-sidebar-right-expand] {
   position: fixed;
   top: calc(var(--dsh-windows-titlebar-height, 0px) + 10px);
   right: 6px;
   z-index: 1;
+  -webkit-app-region: no-drag;
 }
 /* 开关已经移出标题行；让 corner 的盒子（含 8px/负 16px 外边距）不再参与
    标题行排版，否则标题右侧会多出一段为按钮保留的空白。 */

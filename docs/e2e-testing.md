@@ -2,7 +2,7 @@
 
 `npm run check` 只覆盖纯函数与落盘逻辑；圆点档位、折叠水位、交互后的落盘这类行为，只有把应用真跑起来才能证明。**样式（颜色、字号、圆角、动画、像素位置与尺寸、布局对齐）不进 e2e**：它们随宿主改版漂移，写进回归只会周期性红；唯一的例外是已修 bug 的**最小**几何守卫（项目行 vs 宿主工作区的行高/左缘、项目区块宽度），见[样式人工取证](#样式布局人工取证review-门禁)。能写成断言的行为一律走 **e2e 车道**（`npm run e2e`），其余走[人工取证](#人工取证没有可脚本化断言时)，并在 PR 里标注「未 GUI 实测」或写明测了什么。写场景的方法与纪律（断言、诊断、双向验证、搭场景）见 [e2e-scenarios 技能](../.agents/skills/e2e-scenarios/SKILL.md)；车道由来与确定性规则见[宿主方案笔记](../.agents/notes/implemented/testing/2026-11-04-e2e-host-approach-and-determinism.md)。
 
-规则清单（细节见笔记）：只测逻辑，不测样式（已修 bug 的最小几何守卫除外）；禁 `networkidle`；禁单次瞬态 DOM 采样；禁固定 sleep；pageerror / console.error 即失败；端口用 `listen(0)`；默认不开重试；一次只改一个变量。
+规则清单（细节见笔记）：禁 `networkidle`；禁单次瞬态 DOM 采样；禁固定 sleep；pageerror / console.error 即失败；端口用 `listen(0)`；默认不开重试；一次只改一个变量。
 
 ## 分层与判据
 
@@ -72,6 +72,7 @@ test('场景要证明的一句话', { timeout: scenarioTimeout() }, async (t) =>
   t.after(() => e2e.stop())
   await e2e.open()
   // 交互一律用 locator 等状态；断言锚是 DOM 结构/属性/可见性与落盘文件，不读计算样式与自述文本
+  // （命中属性 app-region 除外：它决定点击落在谁身上）
   await e2e.page.locator('div[role="textbox"][contenteditable="true"]').first().fill('MOCK-XXX 做点什么')
   await waitForLocator(e2e.page.locator('.dsh-leader-agent-project-section'), { description: '项目区块挂载' })
   await waitFor({ description: '会话日志写入回执', check: () => sessionLogsContain(e2e.instance.home, '回执') })
@@ -147,8 +148,8 @@ e2e 默认按整机负载自动放大等待：`resolveBudgetScale() = min(4, max
 
 ### 不覆盖
 
-- 原生控件（目录选择器、系统文件对话框）在无头浏览器里拿不到结果，只能单测 + 人工取证，PR 里如实标注。
-- 颜色、字号、圆角、动画、像素位置与尺寸、布局对齐等样式不进 e2e：随宿主改版漂移，写进去只会周期性红；需要时人工取证。已修 bug 的最小几何守卫（相对行高/左缘、区块宽度）是例外，见下节。
+- 原生控件（目录选择器、系统文件对话框）在无头浏览器里拿不到结果，只能单测 + 人工取证，PR 里如实标注。Windows 原生标题条的 app-region 命中同理：车道读计算样式只证明声明到位，验不了点击是否被拖拽区吞掉。
+- 上面列的样式不进 e2e：随宿主改版漂移，写进去只会周期性红；需要时人工取证。已修 bug 的最小几何守卫（相对行高/左缘、区块宽度）是例外，见下节。
 - WebKit / Firefox 暂不跑（宿主只在个别场景用 WebKit）；需要时给 `instance.mjs` 加引擎参数，不要复制一套 harness。
 
 ## 人工取证：没有可脚本化断言时
