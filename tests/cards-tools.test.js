@@ -1768,6 +1768,39 @@ test('关卡 tagClosedCard 写入超字节预算时 warning 且保留原标签',
   }
 })
 
+test('关卡打标 warning：空名字与纯空白名字回落 sessionId，不生成空括号', async () => {
+  for (const name of ['', '   ']) {
+    const record = { childId: 'worker-1', parentSessionId: 'session-1', name }
+    const workers = {
+      async get(sessionId) {
+        return sessionId === 'worker-1' ? record : undefined
+      },
+      async addCardTag() {
+        throw new Error('磁盘满')
+      },
+    }
+    const project = { id: 'project-a', leaderSessionId: 'session-1', retiredLeaderSessionIds: [] }
+    const { home, tools } = await createTools(
+      async () => project,
+      () => true,
+      { isWorkerSession: (id) => id === 'worker-1', workers },
+    )
+    try {
+      const created = (await tools.create_card.execute({
+        title: '任务',
+        projectId: 'project-a',
+        slots: { dev: { sessionId: 'worker-1' } },
+      }, exec)).card
+      const result = await tools.update_card.execute({ id: created.id, status: 'done' }, exec)
+      const warning = result.warnings.find((line) => line.includes('工作标签写入失败'))
+      assert.ok(warning.includes('worker worker-1 的工作标签写入失败'), warning)
+      assert.doesNotMatch(warning, /worker （/)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  }
+})
+
 test('关卡打标跳过非 worker 与别项目 worker，并把 warning 交给 update_card', async () => {
   const { calls, workers } = makeTaggingWorkers()
   const project = { id: 'project-a', leaderSessionId: 'session-1', retiredLeaderSessionIds: [] }

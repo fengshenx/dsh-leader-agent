@@ -4506,6 +4506,27 @@ test('复用的 worker 带着上一轮回报开新轮：提醒写「本轮还没
   dispatcher.dispose()
 })
 
+test('dispatcher.updateWorker 改名后，巡查提醒使用新名字', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const store = createNotificationStore({ home })
+  const dispatcher = makeDispatcher({ ctx: fixture.ctx, store, workers: fixture.workers })
+  const parent = createParent('parent-1', fixture.delivered)
+  fixture.agents.set('parent-1', parent)
+  const record = await dispatchAndStart(dispatcher, {
+    parent,
+    initialMessage: '做一件长活',
+    name: '巡查旧名',
+    signal: new AbortController().signal,
+  })
+  await dispatcher.updateWorker({ parent, sessionId: record.childId, name: '巡查新名' })
+  assert.equal(await dispatcher.scanStalled(Date.now() + 15 * 60 * 1000), 1)
+  await waitFor(() => fixture.delivered.length === 1)
+  assert.match(fixture.delivered[0].content[0].text, /worker「巡查新名」/)
+  assert.doesNotMatch(fixture.delivered[0].content[0].text, /worker「巡查旧名」/)
+  dispatcher.dispose()
+})
+
 test('本轮已有回报：巡查正文的最后回报写「X 前」', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')

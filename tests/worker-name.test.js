@@ -5,11 +5,14 @@ import { WORKER_NAME_MAX_CHARS, normalizeWorkerName } from '../src/host/worker-n
 test('normalizeWorkerName：trim、折叠内部空白并保留单行', () => {
   assert.equal(normalizeWorkerName('  dev   login  '), 'dev login')
   assert.equal(normalizeWorkerName('dev\u00a0login'), 'dev login')
+  assert.equal(normalizeWorkerName('dev\u3000login'), 'dev login')
+  assert.equal(normalizeWorkerName('dev-login'), 'dev-login')
+  assert.equal(normalizeWorkerName('dev\tlogin'), 'dev login')
   assert.equal(normalizeWorkerName('a'.repeat(WORKER_NAME_MAX_CHARS)), 'a'.repeat(WORKER_NAME_MAX_CHARS))
 })
 
 test('normalizeWorkerName：拒绝控制字符、空名字与超长名字', () => {
-  for (const name of ['a\nb', 'a\tb', 'a\u2028b', 'a\u2029b', 'a\u0085b']) {
+  for (const name of ['a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', 'a\u0085b']) {
     assert.throws(() => normalizeWorkerName(name), /控制字符/)
   }
   for (const name of ['   ', '\u3000', '']) {

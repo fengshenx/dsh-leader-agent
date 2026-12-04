@@ -13,8 +13,13 @@ import { charLength } from './worker-tags.js'
 /** worker 名字上限（字形簇）。 */
 export const WORKER_NAME_MAX_CHARS = 40
 
+/** 明确的空间类：ASCII 空格、tab、NBSP、U+2000–U+200A、U+202F、U+205F、U+3000。 */
+const EXPLICIT_SPACES = /[\u0020\u00A0\u2000-\u200A\u202F\u205F\u3000]+/gu
+
 /**
  * 是否含 C0/C1 控制字符或 Unicode 行/段分隔符。
+ *
+ * tab 是显式空间类，在折叠阶段处理；换行、回车及其余 C0/C1 一律拒绝。
  *
  * @param {string} text - 文本
  * @returns {boolean} 含不允许的单行分隔/控制字符
@@ -22,6 +27,7 @@ export const WORKER_NAME_MAX_CHARS = 40
 function hasControlChars(text) {
   for (const char of text) {
     const code = char.codePointAt(0)
+    if (code === 0x09) continue
     if (code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) return true
   }
   return false
@@ -32,7 +38,7 @@ function hasControlChars(text) {
  *
  * - trim 首尾空白；
  * - 拒绝 C0/C1 控制字符与 U+2028/U+2029；
- * - 内部连续空白折叠为一个空格；
+ * - 内部连续空白（ASCII 空格、tab、NBSP、U+2000–U+200A、U+202F、U+205F、U+3000）折叠为一个空格；
  * - 空名字与超过 40 字形簇的名字拒绝。
  *
  * @param {unknown} value - 原始名字
@@ -43,7 +49,7 @@ export function normalizeWorkerName(value) {
   const trimmed = value.trim()
   if (trimmed === '') throw new Error('worker 名字不能为空')
   if (hasControlChars(trimmed)) throw new Error('worker 名字不能包含控制字符、换行或行/段分隔符')
-  const collapsed = trimmed.replace(/\s+/gu, ' ')
+  const collapsed = trimmed.replaceAll('\t', ' ').replace(EXPLICIT_SPACES, ' ')
   if (collapsed === '') throw new Error('worker 名字不能为空')
   const length = charLength(collapsed)
   if (length > WORKER_NAME_MAX_CHARS) {
