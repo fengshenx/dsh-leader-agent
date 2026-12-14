@@ -173,7 +173,7 @@ Read [AGENTS.md](AGENTS.md) first: worktree discipline, verification requirement
 Join the dsh-leader-agent WeChat group — plugin users and anyone interested in frontier agent development and multi-agent orchestration are welcome:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/fengshenx/dsh-leader-agent/85e6b2950aeef8f728e8b786915e3e5433395188/docs/assets/readme/wechat-group.jpg" alt="dsh-leader-agent WeChat group QR code" width="320">
+  <img src="https://raw.githubusercontent.com/fengshenx/dsh-leader-agent/1e51a809fb89222d98dc67ac8df23bf4f5328017/docs/assets/readme/wechat-group.jpg" alt="dsh-leader-agent WeChat group QR code" width="320">
 </p>
 
 The QR code is valid for 7 days and is refreshed when it expires.
