@@ -12,6 +12,8 @@ Status: implemented
 
 **批准是执行的起点。** 用户批准后，决定通知按卡片项目归属入队；投递时解析项目当前 leader，不沿用点击时或入队时的会话。通知持久保存决定时间与项目，无 leader、leader 正忙或暂不可达时由独立重试补投，换人后只投当前 leader；每次决定生成唯一标识，同一毫秒的不同决定也各有通知。leader 必须真正执行后以 `complete` 回填结果与验证证据，失败以 `fail` 说明原因；通知失败不撤销已落盘的决定。投递前核对卡上仍是同一决定：已改判或已完成的旧批准不再送达，过期的落盘通知直接消费，避免补投反复计数。决定由看板 RPC 写入，不依赖发起会话仍存在或仍是 leader。
 
+> **已被 [卡面常显槽位与动作入口](2026-12-22-card-action-footer-strip.md) 取代：** 「看板区分决定与完成」中关于卡面只读标记的显示范围，以及下段文档上限，改用新笔记的口径；详情决定、通知执行与回填等其余决策仍成立。
+
 **看板区分决定与完成。** 卡面只显示待用户确认与已完成两项标记，不在整卡按钮里嵌操作；详情列出合并与清理各自的状态、申请或结果说明，只有 `requested` 显示「批准合并 / 拒绝合并」或「批准清理 / 拒绝清理」，点击后二次确认，写明卡号与动作。确认期间不能重复提交，失败留在确认框；成功后以宿主返回的整卡更新列表与详情。批准、拒绝、失败都不画成完成。八种语言文案随卡片状态显示。
 
 **文档上限随新增操作上调。** LEADER.md、usage、limitations、architecture 增加批准流程、可见状态、限制与状态链；相应天花板从 3820 / 2361 / 2552 / 6395 调到 3944 / 2522 / 2667 / 6468，调整后各留约 5% 余量。
@@ -36,4 +38,4 @@ Status: implemented
 - `tests/card-actions-store.test.js` 与 `tests/card-actions-tools.test.js`：状态机、并发与项目门禁、普通写卡不能伪造决定、leader 申请与回填、worker 与普通会话被拒。
 - `tests/card-actions-remote.test.js` 与 `tests/card-actions-dispatch.test.js`：RPC 落盘后只交项目路由通知、通知异常不回滚、归档后仍可回填；派发器覆盖无 leader、正忙或不可达后补投，异步换人重路由，同毫秒通知不互相覆盖，重启恢复重试，以及旧决定不投递且已消费。
 - `tests/card-actions-view.test.js`、`tests/card-actions-context.test.js` 与 `tests/board-projection.test.js`：只读标记、详情状态、决定确认文案与上下文输出。
-- `tests/e2e/card-actions.e2e.js`：真实宿主与本地 mock 的三个场景。批准合并验证取消无副作用、批准后卡片先为 approved，leader 收到通知并回填后才 completed；拒绝清理验证卡面标记消失，leader 收到拒绝且不执行；批准清理验证先显示 approved，leader 回填后才显示 completed 与最终摘要。Windows 上两段实例需要终止 cmd 外壳下的整棵进程树，否则旧实例占用数据根会使第二段会话无法发送消息。
+- `tests/e2e/card-actions.e2e.js`：真实宿主与本地 mock 的三个场景。批准合并验证取消无副作用、批准后卡片先为 approved，leader 收到通知并回填后才 completed；拒绝清理验证卡面转为拒绝状态且不显示完成，leader 收到拒绝且不执行；未申请动作且只绑定开发的常显入口由新笔记新增的第四个场景覆盖；批准清理验证先显示 approved，leader 回填后才显示 completed 与最终摘要。Windows 上两段实例需要终止 cmd 外壳下的整棵进程树，否则旧实例占用数据根会使第二段会话无法发送消息。

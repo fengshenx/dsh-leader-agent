@@ -201,8 +201,9 @@ ${signalStyleText('dsh-leader-agent-board-signal')}
   color: var(--dsw-alias-label-primary);
 }
 
-/* 合并与清理在卡面只读：等待确认、已完成用文字直接说明，颜色只作辅助。
-   批准、拒绝、失败与摘要留在详情，卡面不增加第二套可操作控件。 */
+/* 合并与清理在卡面只读：活动卡常显两项，未申请用动作名并压低对比；
+   待确认、已批准、拒绝、失败与完成沿用详情页的语义状态色。
+   明细摘要留在详情，卡面不增加第二套可操作控件。 */
 .dsh-leader-agent-board-card-action-marks {
   display: flex;
   flex-wrap: wrap;
@@ -223,9 +224,25 @@ ${signalStyleText('dsh-leader-agent-board-signal')}
   white-space: nowrap;
 }
 
+.dsh-leader-agent-board-card-action-mark-none {
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .dsh-leader-agent-board-card-action-mark-requested {
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
   color: var(--dsw-alias-state-warn-label);
+}
+
+.dsh-leader-agent-board-card-action-mark-approved {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.dsh-leader-agent-board-card-action-mark-rejected,
+.dsh-leader-agent-board-card-action-mark-failed {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  color: var(--dsw-alias-state-error-primary);
 }
 
 .dsh-leader-agent-board-card-action-mark-completed {
@@ -347,7 +364,7 @@ ${signalStyleText('dsh-leader-agent-board-signal')}
   text-decoration: none;
 }
 
-/* 会话行：全部直出、自然换行，用一条发丝线把「谁在做」与「产物在哪」分开。
+/* 底部角色与动作行：自然换行，用一条发丝线把执行进度与上方产物分开。
    行间 4px 纵向、12px 横向——不形成等宽按钮矩阵，角色数增长时不会变成按钮墙 */
 .dsh-leader-agent-board-card-slots {
   display: flex;
@@ -357,6 +374,11 @@ ${signalStyleText('dsh-leader-agent-board-signal')}
   margin-top: 8px;
   padding-top: 6px;
   border-top: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.dsh-leader-agent-board-card-slots .dsh-leader-agent-board-card-action-marks {
+  flex: none;
+  margin-top: 0;
 }
 
 /* 父卡容器：白卡材质在外层，头部不再套第二层卡面。hover 抬整卡阴影，不染标题区——
@@ -533,7 +555,8 @@ ${signalStyleText('dsh-leader-agent-board-signal')}
 
 /* 会话入口：状态点 + 角色名 + 方向箭头。hover 与键盘焦点给背景块并显示箭头；
    箭头取 link 色，表达「会跳走」，而状态色只留给状态点 */
-.dsh-leader-agent-board-slot {
+.dsh-leader-agent-board-slot,
+.dsh-leader-agent-board-slot-unassigned {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -548,6 +571,11 @@ ${signalStyleText('dsh-leader-agent-board-signal')}
   line-height: 20px;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
+}
+
+.dsh-leader-agent-board-slot-unassigned {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: default;
 }
 
 .dsh-leader-agent-board-slot:focus-visible {

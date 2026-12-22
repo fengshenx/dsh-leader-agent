@@ -2,7 +2,7 @@
  * 合并与清理动作的只读投影与文案映射。
  *
  * 动作状态以宿主卡片上的独立字段为准；这里只做白名单归一与展示选择。
- * 卡面只露等待确认与已完成，其余状态留在详情，避免把未执行的决定画成结果。
+ * 卡面常显合并与清理，以动作名或带动作归属的状态文案区分未申请、待确认和执行结果。
  *
  * @module dsh-leader-agent/client/card-actions-view
  */
@@ -130,28 +130,19 @@ export function describeCardActionDecision(card, action, decision, t) {
 }
 
 /**
- * 卡面只读标记：等待用户决定，或已经完成。批准、拒绝与失败只在详情显示。
+ * 卡面只读标记：两项动作始终各有一个状态，未申请用动作名，其余状态用带动作归属的短文案。
  *
  * @param {object | null | undefined} card - 卡片
  * @param {(key: string, params?: Record<string, unknown>) => string} t - 翻译函数
- * @returns {{ action: 'merge' | 'cleanup', status: 'requested' | 'completed', label: string }[]} 卡面标记
+ * @returns {{ action: 'merge' | 'cleanup', status: 'none' | 'requested' | 'approved' | 'rejected' | 'completed' | 'failed', label: string }[]} 卡面标记
  */
 export function cardActionMarks(card, t) {
-  const marks = []
-  for (const view of cardActionViews(card)) {
-    if (view.status === 'requested') {
-      marks.push({
-        action: view.action,
-        status: 'requested',
-        label: t(ACTION_COPY[view.action].pending),
-      })
-    } else if (view.status === 'completed') {
-      marks.push({
-        action: view.action,
-        status: 'completed',
-        label: cardActionStatusLabel(view.action, 'completed', t),
-      })
-    }
-  }
-  return marks
+  return cardActionViews(card).map((view) => {
+    const actionLabel = t(ACTION_COPY[view.action].label)
+    let label = actionLabel
+    if (view.status === 'requested') label = t(ACTION_COPY[view.action].pending)
+    else if (view.status === 'completed') label = t(ACTION_COPY[view.action].completed)
+    else if (view.status !== 'none') label = actionLabel + ' · ' + cardActionStatusLabel(view.action, view.status, t)
+    return { action: view.action, status: view.status, label }
+  })
 }

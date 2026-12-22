@@ -2,7 +2,7 @@
  * 看板卡片行。
  *
  * 卡面零操作铬：只做信息与导航，不放操作按钮。active 卡按
- * 「编号 / 分类 + 信号灯 → 标题 → 链接 → 已挂载会话」组织；done 卡单行轻量
+ * 「编号 / 分类 + 信号灯 → 标题 → 链接 → 槽位与动作状态」组织；done 卡单行轻量
  * 变体。点卡面开详情，点链接跳目标，点会话打开该会话。
  *
  * 父子关系只展开一层：父卡是白卡容器，子卡是容器内的浅灰块。父卡也可以绑定
@@ -32,7 +32,7 @@ import {
   fitLinkChips,
   formatDuration,
   isCardStalled,
-  slotViewsForCard,
+  slotStripViews,
 } from './board-projection.js'
 import { isJumpableLink, linkRowKey, planLinkRow } from './link-row.js'
 import { slotDisplayName } from './locales.js'
@@ -240,16 +240,15 @@ function childBadge(t) {
 }
 
 /**
- * 合并 / 清理的卡面只读标记：只显示等待用户决定与已经完成。批准、拒绝与失败
- * 留在详情，卡面不出现第二套可操作控件，也不把批准画成已完成。
+ * 合并 / 清理的卡面只读状态标记。活动卡显示两项动作及其当前归属；
+ * 已完成区只保留偏离未申请的状态，避免每行都重复两个无信息的动作名。
+ * 卡面不出现第二套可操作控件，也不把批准画成已完成。
  *
  * @param {object} props - 组件属性
- * @param {object} props.card - 卡片
- * @param {(key: string, params?: Record<string, unknown>) => string} props.t - 翻译函数
+ * @param {{ action: string, status: string, label: string }[]} props.marks - 卡面标记
  * @returns {object | null} React 元素
  */
-function CardActionMarks({ card, t }) {
-  const marks = cardActionMarks(card, t)
+function CardActionMarks({ marks }) {
   if (marks.length === 0) return null
   return createElement(
     'span',
@@ -420,6 +419,34 @@ function BoardSlot({ slot, onOpenSession, labels, t }) {
 }
 
 /**
+ * 未派工的槽位占位：虚线状态点与角色名只说明下一步角色，不伪造会话，
+ * 也不是可点击的会话入口。完整状态放在 title 里。
+ *
+ * @param {object} props - 组件属性
+ * @param {BoardSlotView} props.slot - 未绑定的槽位视图（state 为 empty）
+ * @param {Record<string, string> | undefined} props.labels - 项目下发的槽位显示名
+ * @param {(key: string) => string} props.t - 当前语言的翻译函数
+ * @returns {object} React 元素
+ */
+function BoardSlotPlaceholder({ slot, labels, t }) {
+  const stateKey = STATE_LABEL_KEYS[slot.state]
+  const stateLabel = stateKey === undefined ? slot.state : t(stateKey)
+  const name = slotDisplayName(slot.name, labels, t)
+  return createElement(
+    'span',
+    {
+      className: 'dsh-leader-agent-board-slot-unassigned',
+      'data-board-slot-unassigned': slot.name,
+      title: t('board.slot.title', { name, state: stateLabel }),
+    },
+    createElement('span', {
+      className: `dsh-leader-agent-board-slot-dot dsh-leader-agent-board-slot-dot-${slot.state}`,
+    }),
+    createElement('span', { className: 'dsh-leader-agent-board-slot-name' }, name),
+  )
+}
+
+/**
  * 线路图模式下的执行者圆点。
  *
  * 窄栏里放不下「状态点 + 角色名 + 箭头」，只留一个首字圆点；完整名字与状态在
@@ -486,7 +513,9 @@ function BoardCardView({
   const links = Array.isArray(card.links) ? card.links : []
   const done = card.status === 'done'
   const hasChildren = childCards.length > 0
-  const actionMarksClass = cardActionMarks(card, t).length > 0
+  const actionMarks = cardActionMarks(card, t)
+  const doneActionMarks = done ? actionMarks.filter((mark) => mark.status !== 'none') : actionMarks
+  const actionMarksClass = doneActionMarks.length > 0
     ? ' dsh-leader-agent-board-card-has-action-marks'
     : ''
   // active 父卡默认展开（记录的是「被收起」），done 父卡默认收起为一行。
@@ -502,7 +531,7 @@ function BoardCardView({
   // 不计停滞；先绑槽位后挂子卡的存量卡按自己的会话判。
   const stalled = isCardStalled(card, states, now)
   const kind = cardKind(card)
-  const slots = slotViewsForCard(card, states).filter((slot) => slot.sessionId !== '')
+  const slots = slotStripViews(card, states, slotLabels)
 
   const openCard = (event) => onOpenDetail(card, event.currentTarget)
   const onKeyDown = (event) => openDetailOnKey(event, card, onOpenDetail)
@@ -543,7 +572,7 @@ function BoardCardView({
             { className: 'dsh-leader-agent-board-done-title', title: card.title },
             card.title ?? '',
           ),
-          createElement(CardActionMarks, { card, t }),
+          createElement(CardActionMarks, { marks: doneActionMarks }),
           createElement(
             'span',
             { className: 'dsh-leader-agent-board-children-progress' },
@@ -592,7 +621,7 @@ function BoardCardView({
       variant === 'child' ? childBadge(t) : null,
       createElement('span', { className: 'dsh-leader-agent-board-card-number' }, `#${card.number ?? '?'}`),
       createElement('span', { className: 'dsh-leader-agent-board-done-title', title: card.title }, card.title ?? ''),
-      createElement(CardActionMarks, { card, t }),
+      createElement(CardActionMarks, { marks: doneActionMarks }),
       // 子卡完成行不展示耗时：父卡里的子卡密度已经很高，doneAt 不是验收依据
       variant !== 'child' && typeof card.doneAt === 'number'
         ? createElement('span', { className: 'dsh-leader-agent-board-done-time' }, formatDuration(card.doneAt, now))
@@ -630,27 +659,33 @@ function BoardCardView({
       t,
     }),
     createElement('span', { className: 'dsh-leader-agent-board-card-title', title: card.title }, card.title ?? ''),
-    createElement(CardActionMarks, { card, t }),
+    cinema ? createElement(CardActionMarks, { marks: actionMarks }) : null,
     links.length > 0
       ? createElement(BoardLinks, { links, onOpenDetail: (anchor) => onOpenDetail(card, anchor), t })
       : null,
-    // 线路图模式把执行者移到卡面右侧的竖槽：它要成为图上的独立节点，留在卡里
-    // 就画不出支线（SVG 垫在卡面下面）
+    // 标准卡把审核占位、未派工槽位与动作状态放在同一行；线路图模式把执行者
+    // 移到右侧竖槽成为独立节点，动作状态留在卡内顶部以便选中节点时仍可读。
     cinema
       ? null
-      : slots.length > 0
-        ? createElement(
-            'div',
-            { className: 'dsh-leader-agent-board-card-slots' },
-            slots.map((slot) => createElement(BoardSlot, {
-              key: slot.name,
-              slot,
-              onOpenSession,
-              labels: slotLabels,
-              t,
-            })),
-          )
-        : null,
+      : createElement(
+          'div',
+          { className: 'dsh-leader-agent-board-card-slots' },
+          slots.map((slot) => slot.sessionId === ''
+            ? createElement(BoardSlotPlaceholder, {
+                key: slot.name,
+                slot,
+                labels: slotLabels,
+                t,
+              })
+            : createElement(BoardSlot, {
+                key: slot.name,
+                slot,
+                onOpenSession,
+                labels: slotLabels,
+                t,
+              })),
+          createElement(CardActionMarks, { marks: actionMarks }),
+        ),
   )
 
   // 父卡：白卡容器 + 展开时的浅灰子卡块。子卡区在父卡头之外，点父卡头才开
