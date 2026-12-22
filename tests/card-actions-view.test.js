@@ -97,11 +97,17 @@ test('确认说明点明卡片和动作，并区分批准与完成', () => {
   assert.match(describeCardActionDecision({}, 'cleanup', 'reject', t), /#\?「」/)
 })
 
-test('卡面只显示待确认与已完成，不把批准、拒绝或失败画成完成', () => {
-  assert.deepEqual(cardActionMarks({}, t), [])
+test('卡面常显合并与清理，未申请用动作名，各状态都保留动作归属', () => {
+  assert.deepEqual(cardActionMarks({}, t), [
+    { action: 'merge', status: 'none', label: '合并' },
+    { action: 'cleanup', status: 'none', label: '清理' },
+  ])
   assert.deepEqual(
     cardActionMarks({ merge: { status: 'requested' }, cleanup: { status: 'approved' } }, t),
-    [{ action: 'merge', status: 'requested', label: '合并待确认' }],
+    [
+      { action: 'merge', status: 'requested', label: '合并待确认' },
+      { action: 'cleanup', status: 'approved', label: '清理 · 已批准，等待执行' },
+    ],
   )
   assert.deepEqual(cardActionMarks({ merge: { status: 'completed' }, cleanup: { status: 'completed' } }, t), [
     { action: 'merge', status: 'completed', label: '已合并' },
@@ -111,7 +117,11 @@ test('卡面只显示待确认与已完成，不把批准、拒绝或失败画�
     { action: 'merge', status: 'requested', label: '合并待确认' },
     { action: 'cleanup', status: 'completed', label: '已清理' },
   ])
-  for (const status of ['approved', 'rejected', 'failed']) {
-    assert.deepEqual(cardActionMarks({ merge: { status }, cleanup: { status } }, t), [])
-  }
+  assert.deepEqual(
+    cardActionMarks({ merge: { status: 'rejected' }, cleanup: { status: 'failed' } }, t),
+    [
+      { action: 'merge', status: 'rejected', label: '合并 · 已拒绝' },
+      { action: 'cleanup', status: 'failed', label: '清理 · 执行失败' },
+    ],
+  )
 })

@@ -60,8 +60,8 @@ function seedProject(home, session) {
   }, null, 2)}\n`)
 }
 
-/** 种一张进行中的卡，由场景里的 leader 决定申请哪种操作。 */
-function seedCard(home, session, id, title) {
+/** 种一张进行中的卡，由场景里的 leader 决定申请哪种操作；可带初始槽位绑定。 */
+function seedCard(home, session, id, title, slots = {}) {
   const now = Date.now()
   writeFileSync(join(home, 'dsh-leader-agent', 'cards.json'), `${JSON.stringify({
     version: 1,
@@ -74,7 +74,7 @@ function seedCard(home, session, id, title) {
       spec: '这张卡用于合并与清理决定场景。',
       status: 'active',
       projectId: PROJECT_ID,
-      slots: {},
+      slots,
       createdAt: now - 1000,
       updatedAt: now - 1000,
     }],
@@ -88,7 +88,7 @@ function storedCard(home, id) {
 }
 
 /** 准备两段实例、种子项目与卡片，返回第二段可操作的页面。 */
-async function setup(t, { id, title, scripts, marker }) {
+async function setup(t, { id, title, scripts, marker, slots }) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-leader-agent-e2e-card-actions-'))
   mkdirSync(join(WORKTREE, '.dev', 'e2e-artifacts'), { recursive: true })
   const mock = await startMockProvider({ scripts })
@@ -117,7 +117,7 @@ async function setup(t, { id, title, scripts, marker }) {
   await first.stop({ keepRoot: true })
 
   seedProject(first.home, session)
-  seedCard(first.home, session, id, title)
+  seedCard(first.home, session, id, title, typeof slots === 'function' ? slots(session) : slots)
 
   const second = await startInstanceIn({ root, baseUrl: mock.url })
   instance = second
@@ -203,7 +203,9 @@ test('批准合并：取消无副作用，批准只落决定，当前 leader 收
   await waitForLocator(mark, { description: '卡面出现合并待确认标记' })
   assert.equal(await mark.textContent(), '合并待确认')
   assert.equal(await mark.evaluate((node) => node.tagName), 'SPAN')
-  assert.equal(await target.locator('[data-card-action-mark="cleanup"]').count(), 0)
+  const idleCleanup = target.locator('[data-card-action-mark="cleanup"]')
+  assert.equal(await idleCleanup.getAttribute('data-card-action-mark-status'), 'none', '未申请的清理仍常显')
+  assert.equal(await idleCleanup.textContent(), '清理')
   await page.screenshot({ path: join(WORKTREE, '.dev', 'e2e-artifacts', 'card-actions-requested.png'), animations: 'disabled' })
 
   await target.click()
@@ -244,6 +246,10 @@ test('批准合并：取消无副作用，批准只落决定，当前 leader 收
   assert.equal(storedCard(home, id).merge.status, 'approved')
   assert.equal(await target.locator('[data-card-action-mark="merge"][data-card-action-mark-status="requested"]').count(), 0, '批准后待确认标记消失')
   assert.equal(await target.locator('[data-card-action-mark="merge"][data-card-action-mark-status="completed"]').count(), 0, '批准后尚未回填时不能显示已完成')
+  const approvedMark = target.locator('[data-card-action-mark="merge"][data-card-action-mark-status="approved"]')
+  await waitForLocator(approvedMark, { description: '卡面显示合并已批准等待执行' })
+  assert.equal(await approvedMark.textContent(), '合并 · 已批准，等待执行')
+  assert.equal(await target.locator('[data-card-action-mark="cleanup"]').getAttribute('data-card-action-mark-status'), 'none')
   assert.match(await approvedRow.textContent(), /已批准，等待执行/)
   await page.screenshot({ path: join(WORKTREE, '.dev', 'e2e-artifacts', 'card-actions-approved.png'), animations: 'disabled' })
 
@@ -255,6 +261,8 @@ test('批准合并：取消无副作用，批准只落决定，当前 leader 收
   const completedMark = target.locator('[data-card-action-mark="merge"][data-card-action-mark-status="completed"]')
   await waitForLocator(completedMark, { description: '卡面出现已合并标记', timeoutMs: 15_000 })
   assert.equal(await completedMark.textContent(), '已合并')
+  assert.equal(await target.locator('[data-card-action-mark="merge"]').count(), 1, '完成状态替代等待与批准，不叠加历史标记')
+  assert.equal(await target.locator('[data-card-action-mark="cleanup"]').getAttribute('data-card-action-mark-status'), 'none')
   await waitFor({
     description: '详情显示真实回填的合并完成状态',
     check: async () => (await approvedRow.getAttribute('data-card-action-status')) === 'completed',
@@ -274,7 +282,7 @@ test('批准合并：取消无副作用，批准只落决定，当前 leader 收
   assert.deepEqual(s.problems, [], '页内不应有未处理的异常或 console 错误')
 })
 
-test('拒绝清理：卡面只读待确认消失，当前 leader 收到拒绝且不执行、不回填完成', { timeout: scenarioTimeout() }, async (t) => {
+test('拒绝清理：卡面转为已拒绝且未申请的合并仍显示，当前 leader 收到拒绝且不执行、不回填完成', { timeout: scenarioTimeout() }, async (t) => {
   const id = 'e2e-card-cleanup'
   const title = '清理临时构建目录'
   const marker = 'MOCK-CARD-CLEANUP-REJECT'
@@ -301,6 +309,9 @@ test('拒绝清理：卡面只读待确认消失，当前 leader 收到拒绝且
   const requestedMark = target.locator('[data-card-action-mark="cleanup"][data-card-action-mark-status="requested"]')
   await waitForLocator(requestedMark, { description: '卡面出现清理待确认标记' })
   assert.equal(await requestedMark.textContent(), '清理待确认')
+  const idleMerge = target.locator('[data-card-action-mark="merge"]')
+  assert.equal(await idleMerge.getAttribute('data-card-action-mark-status'), 'none')
+  assert.equal(await idleMerge.textContent(), '合并')
   await target.click()
   const detail = await waitDetail(page)
   const cleanupRow = detail.locator('[data-card-action="cleanup"]')
@@ -322,7 +333,14 @@ test('拒绝清理：卡面只读待确认消失，当前 leader 收到拒绝且
   assert.match(await cleanupRow.textContent(), /已拒绝/)
   assert.equal(storedCard(home, id).cleanup.status, 'rejected')
   assert.equal(storedCard(home, id).cleanup.resolvedAt, undefined)
-  assert.equal(await target.locator('[data-card-action-mark]').count(), 0, '拒绝后卡面不再显示待确认或已完成')
+  assert.equal(await target.locator('[data-card-action-mark="cleanup"][data-card-action-mark-status="requested"]').count(), 0, '拒绝后卡面不再显示待确认')
+  assert.equal(await target.locator('[data-card-action-mark="cleanup"][data-card-action-mark-status="completed"]').count(), 0, '拒绝后卡面不能显示已完成')
+  const rejectedMark = target.locator('[data-card-action-mark="cleanup"][data-card-action-mark-status="rejected"]')
+  await waitForLocator(rejectedMark, { description: '卡面显示清理已拒绝' })
+  assert.equal(await rejectedMark.textContent(), '清理 · 已拒绝')
+  assert.equal(await idleMerge.getAttribute('data-card-action-mark-status'), 'none', '拒绝清理后未申请的合并入口仍在')
+  assert.equal(await idleMerge.textContent(), '合并')
+  assert.equal(await target.locator('[data-card-action-mark]').count(), 2, '活动卡始终各有一个合并与清理状态')
 
   await waitForLocator(page.getByText('收到拒绝，不执行清理。').first(), {
     description: '当前 leader 收到拒绝通知并回复不执行',
@@ -365,7 +383,9 @@ test('批准清理：先显示已批准等待执行，当前 leader 回填后才
   const requestedMark = target.locator('[data-card-action-mark="cleanup"][data-card-action-mark-status="requested"]')
   await waitForLocator(requestedMark, { description: '卡面出现清理待确认标记' })
   assert.equal(await requestedMark.textContent(), '清理待确认')
-  assert.equal(await target.locator('[data-card-action-mark="merge"]').count(), 0)
+  const idleMerge = target.locator('[data-card-action-mark="merge"]')
+  assert.equal(await idleMerge.getAttribute('data-card-action-mark-status'), 'none')
+  assert.equal(await idleMerge.textContent(), '合并')
   await target.click()
   let detail = await waitDetail(page)
   const cleanupRow = detail.locator('[data-card-action="cleanup"]')
@@ -396,6 +416,11 @@ test('批准清理：先显示已批准等待执行，当前 leader 回填后才
   assert.match(await approvedRow.textContent(), /已批准，等待执行/)
   assert.equal(await target.locator('[data-card-action-mark="cleanup"][data-card-action-mark-status="requested"]').count(), 0, '批准后清理待确认标记消失')
   assert.equal(await target.locator('[data-card-action-mark="cleanup"][data-card-action-mark-status="completed"]').count(), 0, '批准后尚未回填时不能显示已清理')
+  const approvedMark = target.locator('[data-card-action-mark="cleanup"][data-card-action-mark-status="approved"]')
+  await waitForLocator(approvedMark, { description: '卡面显示清理已批准等待执行' })
+  assert.equal(await approvedMark.textContent(), '清理 · 已批准，等待执行')
+  assert.equal(await idleMerge.getAttribute('data-card-action-mark-status'), 'none', '批准清理不影响未申请的合并入口')
+  assert.equal(await idleMerge.textContent(), '合并')
   await page.screenshot({ path: join(WORKTREE, '.dev', 'e2e-artifacts', 'card-actions-cleanup-approved.png'), animations: 'disabled' })
 
   await waitFor({
@@ -407,6 +432,8 @@ test('批准清理：先显示已批准等待执行，当前 leader 回填后才
   await waitForLocator(completedMark, { description: '卡面出现已清理标记', timeoutMs: 15_000 })
   assert.equal(await completedMark.textContent(), '已清理')
   assert.equal(await target.locator('[data-card-action-mark="cleanup"][data-card-action-mark-status="requested"]').count(), 0)
+  assert.equal(await target.locator('[data-card-action-mark="cleanup"]').count(), 1, '完成状态替代等待与批准，不叠加历史标记')
+  assert.equal(await idleMerge.getAttribute('data-card-action-mark-status'), 'none')
   await waitFor({
     description: '详情显示真实回填的清理完成状态',
     check: async () => (await approvedRow.getAttribute('data-card-action-status')) === 'completed',
@@ -423,5 +450,58 @@ test('批准清理：先显示已批准等待执行，当前 leader 回填后才
   const scenarioRequests = mock.requests.filter((request) => request.kind === 'scenario')
   assert.equal(scenarioRequests.length, 4, '两轮申请请求加批准通知后的工具与收尾请求')
   await page.screenshot({ path: join(WORKTREE, '.dev', 'e2e-artifacts', 'card-actions-cleanup-completed.png'), animations: 'disabled' })
+  assert.deepEqual(s.problems, [], '页内不应有未处理的异常或 console 错误')
+})
+
+test('活动卡只派工开发且未申请动作：底部常显可点击的开发、未派工审核占位、合并与清理', { timeout: scenarioTimeout() }, async (t) => {
+  const id = 'e2e-card-slot-strip'
+  const title = '核查 AutoCAD 权限设置功能'
+  const marker = 'MOCK-CARD-SLOT-STRIP'
+  const s = await setup(t, {
+    id, title, marker,
+    slots: ({ id: sessionId }) => ({ dev: { sessionId } }),
+    scripts: { [marker]: [{ text: '卡面入口检查完成。' }] },
+  })
+  const { page, mock, home, session } = s
+  await waitForLocator(page.getByText('卡面入口检查完成。').first(), { description: 'leader 完成卡面入口检查并回复用户' })
+  await openBoard(page, session.id)
+  const target = page.locator(CARD).filter({ hasText: title }).first()
+  await waitForLocator(target, { description: '只绑定开发的进行中卡片出现在看板里' })
+
+  const footer = target.locator('.dsh-leader-agent-board-card-slots')
+  await waitForLocator(footer, { description: '活动卡底部槽位与动作状态行' })
+  const dev = footer.locator('.dsh-leader-agent-board-slot').filter({ hasText: '开发' })
+  await waitForLocator(dev, { description: '卡片底部显示已绑定的可点击开发槽位' })
+  assert.equal(await dev.evaluate((node) => node.tagName), 'BUTTON')
+  assert.equal(await dev.textContent(), '开发')
+
+  const review = footer.locator('[data-board-slot-unassigned="review"]')
+  await waitForLocator(review, { description: '未声明的审核以只读占位补在底部' })
+  assert.equal(await footer.locator(':scope > [data-board-slot-unassigned="review"]').count(), 1)
+  assert.equal(await review.evaluate((node) => node.tagName), 'SPAN')
+  assert.equal(await review.getAttribute('role'), null)
+  assert.equal(await review.textContent(), '审核')
+  assert.equal(await review.getAttribute('title'), '审核：未派工')
+  assert.equal(await review.locator('button').count(), 0, '未绑定的审核占位不可点击')
+
+  const marks = footer.locator(':scope > .dsh-leader-agent-board-card-action-marks')
+  await waitForLocator(marks, { description: '合并与清理状态与槽位同处底部动作行' })
+  assert.equal(await footer.locator(':scope > .dsh-leader-agent-board-card-action-marks').count(), 1)
+  assert.equal(await marks.locator('[data-card-action-mark]').count(), 2)
+  const merge = marks.locator('[data-card-action-mark="merge"]')
+  await waitForLocator(merge, { description: '未申请的合并入口仍显示' })
+  assert.equal(await merge.getAttribute('data-card-action-mark-status'), 'none')
+  assert.equal(await merge.textContent(), '合并')
+  assert.equal(await merge.evaluate((node) => node.tagName), 'SPAN')
+  const cleanup = marks.locator('[data-card-action-mark="cleanup"]')
+  await waitForLocator(cleanup, { description: '未申请的清理入口仍显示' })
+  assert.equal(await cleanup.getAttribute('data-card-action-mark-status'), 'none')
+  assert.equal(await cleanup.textContent(), '清理')
+  assert.equal(await cleanup.evaluate((node) => node.tagName), 'SPAN')
+  assert.equal(await marks.locator('[data-card-action-mark]:not([data-card-action-mark-status="none"])').count(), 0)
+  assert.equal(storedCard(home, id).merge, undefined, '卡面渲染不写回申请或决定')
+  assert.equal(storedCard(home, id).cleanup, undefined)
+  assert.equal(mock.requests.filter((request) => request.kind === 'scenario').length, 1, '仅用于确认卡面入口的场景没有触发额外动作请求')
+  await page.screenshot({ path: join(WORKTREE, '.dev', 'e2e-artifacts', 'card-actions-unrequested.png'), animations: 'disabled' })
   assert.deepEqual(s.problems, [], '页内不应有未处理的异常或 console 错误')
 })
