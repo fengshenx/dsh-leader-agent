@@ -49,6 +49,8 @@ import { SlotRetention, filterRetainErrors, neededSlotSessionIds } from './slot-
 import { BoardCard } from './board-card.js'
 import { CardDetail } from './card-detail.js'
 import { describeCardRemoval } from './card-detail-view.js'
+import { cardActionDecisionLabel, describeCardActionDecision } from './card-actions-view.js'
+import { createDecisionRequestGate } from './decision-request.js'
 import { ConfirmDialog } from './confirm-dialog.js'
 import { ensureBoardStyles } from './board-styles.js'
 import { productIcon } from './icons.js'
@@ -554,6 +556,19 @@ function BoardPanel({
   const [pendingDelete, setPendingDelete] = useState(null)
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState('')
+  // 合并 / 清理的决定同样先弹确认框并卸载详情；批准不等于已完成，结果以宿主
+  // 回填的卡片为准，成功后仍留在详情让用户看到已批准、等待执行或已完成。
+  const [pendingDecision, setPendingDecision] = useState(null)
+  const [decisionBusy, setDecisionBusy] = useState(false)
+  const [decisionError, setDecisionError] = useState('')
+  const decisionGate = useRef(null)
+  if (decisionGate.current === null) decisionGate.current = createDecisionRequestGate()
+  const resetDecision = useCallback(() => {
+    decisionGate.current.invalidate()
+    setPendingDecision(null)
+    setDecisionError('')
+    setDecisionBusy(false)
+  }, [])
   // 删除前已发出的轮询可能带着旧快照晚到；记住本地删掉的 id，别让它在下一轮
   // 请求返回时又冒出来。卡片 id 不复用，这个集合在会话生命周期内不需要清。
   const deletedCardIds = useRef(new Set())
@@ -572,7 +587,8 @@ function BoardPanel({
     // 这个 effect 不会重跑，不会误关用户正开着的确认框。
     setPendingDelete(null)
     setDeleteError('')
-  }, [project?.id])
+    resetDecision()
+  }, [project?.id, resetDecision])
 
   useEffect(() => {
     // 隐藏的看板不跑时钟：相对时间回到可见时会重新取一次 Date.now()。
@@ -589,7 +605,8 @@ function BoardPanel({
     setDetail(null)
     setPendingDelete(null)
     setDeleteError('')
-  }, [visible])
+    resetDecision()
+  }, [visible, resetDecision])
 
   // 看板是项目维度的：先按面板所属的会话解析出项目。会话换了（面板随之重挂载）
   // 就重新解析；同一会话下定期复核——leader 可能在面板打开期间被换新或归档，
@@ -615,6 +632,7 @@ function BoardPanel({
     // 会话换了就放弃上一条删除确认：确认框属于旧会话的看板，不能跟着新看板漂移。
     setPendingDelete(null)
     setDeleteError('')
+    resetDecision()
     const load = () => {
       resolveBoardAccess(callRemote, sessionId)
         .then((access) => {
@@ -653,7 +671,7 @@ function BoardPanel({
       clearInterval(timer)
       window.removeEventListener('focus', onFocus)
     }
-  }, [sessionId, callRemote, visible, t])
+  }, [sessionId, callRemote, visible, t, resetDecision])
 
   // 卡片取数：挂载时拉一次，之后定时刷新，窗口重新聚焦时立刻刷一次。
   // 定时刷新是必要的——卡片可能由别的会话（worker）建，那边的事件流不在本面板
@@ -835,13 +853,63 @@ function BoardPanel({
     }
   }, [callRemote, deleteBusy, pendingDelete])
 
+  const requestDecision = useCallback((card, action, decision) => {
+    decisionGate.current.invalidate()
+    setDecisionBusy(false)
+    setDecisionError('')
+    setPendingDecision({ card, action, decision })
+  }, [])
+
+  const cancelDecision = useCallback(() => {
+    // 与删除确认一致：请求已经发出时关闭框不会取消宿主侧的决定，
+    // 只会让用户以为没生效。等返回后按结果展示。
+    if (decisionBusy) return
+    setDecisionError('')
+    setPendingDecision(null)
+  }, [decisionBusy])
+
+  const confirmDecision = useCallback(async () => {
+    if (decisionBusy || pendingDecision === null) return
+    const token = decisionGate.current.begin()
+    setDecisionBusy(true)
+    setDecisionError('')
+    try {
+      const updated = await callRemote('decideCardAction', [
+        pendingDecision.card.id,
+        pendingDecision.action,
+        pendingDecision.decision,
+      ])
+      if (!decisionGate.current.isCurrent(token)) return
+      if (updated === null || typeof updated !== 'object' || updated.id !== pendingDecision.card.id) {
+        throw new Error('decideCardAction')
+      }
+      cardUpdated(updated)
+      setPendingDecision(null)
+    } catch (error) {
+      if (decisionGate.current.isCurrent(token)) {
+        setDecisionError(projectRemoteErrorText(error, t, 'board.error.decide'))
+      }
+    } finally {
+      if (decisionGate.current.isCurrent(token)) setDecisionBusy(false)
+    }
+  }, [callRemote, decisionBusy, pendingDecision, cardUpdated, t])
+
   // 取卡条件与下面的展示分支读同一个判定，避免两处守卫各写一套。
   const view = boardViewState(project, sessionId, worker)
 
   // 详情与确认框只对列表里还在的卡有效。轮询把列表清空（另一窗口删掉最后一张卡）
   // 时会走下面的空态提前 return：那里不渲染浮层，但状态留着会在下一张卡到达时把
   // 旧确认框弹回来。对账放在所有提前 return 之前，这条路径也覆盖到。
-  const overlays = reconcileBoardOverlays(cards, detail, pendingDelete)
+  const overlays = reconcileBoardOverlays(cards, detail, pendingDelete, pendingDecision)
+  // 详情打开期间轮询或决定回填会换掉 card 引用；用列表里的最新卡，状态与摘要
+  // 才能跟着宿主更新，而不是停在打开瞬间的快照。
+  const detailCard = overlays.detail === null ? null : cardsById.get(overlays.detail.card.id) ?? overlays.detail.card
+  // 另一窗口已落盘决定或卡被删掉时，对账会收掉确认框；同时作废在途请求，别让它
+  // 返回后关掉用户刚打开的新确认框。
+  const decisionOverlayStale = pendingDecision !== null && overlays.pendingDecision === null
+  useEffect(() => {
+    if (decisionOverlayStale) resetDecision()
+  }, [decisionOverlayStale, resetDecision])
 
   // 只有还没解析出项目时，项目错误才占满面板；已有摘要就让复核失败静默重试。
   if (projectError !== null && project === undefined) {
@@ -943,6 +1011,29 @@ function BoardPanel({
     error: deleteError,
     onConfirm: () => { void confirmDelete() },
     onCancel: cancelDelete,
+  })
+
+  const decisionDialog = createElement(ConfirmDialog, {
+    open: overlays.pendingDecision !== null,
+    title: overlays.pendingDecision === null
+      ? ''
+      : cardActionDecisionLabel(overlays.pendingDecision.action, overlays.pendingDecision.decision, t),
+    description: overlays.pendingDecision === null
+      ? ''
+      : describeCardActionDecision(
+          overlays.pendingDecision.card,
+          overlays.pendingDecision.action,
+          overlays.pendingDecision.decision,
+          t,
+        ),
+    confirmLabel: overlays.pendingDecision === null
+      ? ''
+      : cardActionDecisionLabel(overlays.pendingDecision.action, overlays.pendingDecision.decision, t),
+    cancelLabel: t('common.cancel'),
+    busy: decisionBusy,
+    error: decisionError,
+    onConfirm: () => { void confirmDecision() },
+    onCancel: cancelDecision,
   })
 
   return createElement(
@@ -1070,17 +1161,19 @@ function BoardPanel({
         : null,
       ),
     ),
-    overlays.detail === null || overlays.pendingDelete !== null
+    overlays.detail === null || overlays.pendingDelete !== null || overlays.pendingDecision !== null
       ? null
       : createElement(CardDetail, {
-          card: overlays.detail.card,
+          card: detailCard,
           onClose: () => { setDetail(null) },
           callRemote,
           onUpdated: cardUpdated,
           onDelete: requestDelete,
+          onDecide: (action, decision) => { requestDecision(detailCard, action, decision) },
           restoreFocus: overlays.detail.anchor,
           t,
         }),
     deleteDialog,
+    decisionDialog,
   )
 }

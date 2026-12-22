@@ -30,6 +30,7 @@ function makeAgent(id, registered = [
   'list_agents', 'send_message', 'interrupt_agent', 'wait_agent', 'read', 'write',
   'spawn_worker', 'message_worker', 'read_worker_session', 'list_cards', 'list_worker_models', 'list_workers', 'update_worker',
   'create_card', 'update_card', 'read_card',
+  'update_card_action',
 ]) {
   const restrictions = []
   const names = new Set(registered)
@@ -198,6 +199,17 @@ test('update_worker 只给 leader：worker 与普通会话都摘掉它', () => {
   assert.ok(denied('plain-1', false).includes('update_worker'))
 })
 
+test('update_card_action 只给 leader：worker 与普通会话都摘掉它', () => {
+  const denied = (id, worker) => deniedToolsFor({
+    agent: makeAgent(id),
+    isLeaderSession: (id) => id === 'leader-1',
+    isWorkerSession: () => worker,
+  })
+  assert.ok(!denied('leader-1', false).includes('update_card_action'))
+  assert.ok(denied('worker-1', true).includes('update_card_action'))
+  assert.ok(denied('plain-1', false).includes('update_card_action'))
+})
+
 test('缺 worker 判定时按普通会话处理，不误判成 worker', () => {
   const denied = deniedToolsFor({
     agent: makeAgent('whatever'),
@@ -273,6 +285,7 @@ test('rc.2 形态：subagent 三件在、wait_agent 缺，逐件 deny 三件而�
     'list_agents', 'send_message', 'interrupt_agent', 'read', 'write',
     'spawn_worker', 'message_worker', 'read_worker_session', 'list_cards', 'list_worker_models', 'list_workers', 'update_worker',
     'create_card', 'update_card', 'read_card',
+    'update_card_action',
   ])
   const denied = applyToolGate({
     agent: leader,

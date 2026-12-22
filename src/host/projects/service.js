@@ -516,6 +516,19 @@ export function createProjectService({
     },
 
     /**
+     * 同步取项目当前 leader 的会话 id。
+     * @param {string} projectId - 项目 id
+     * @returns {string | undefined} 当前 leader；项目没有 leader 时 undefined
+     */
+    leaderSessionIdOfProject(projectId) {
+      if (typeof projectId !== 'string' || projectId === '') return undefined
+      for (const [sessionId, entry] of leaderIndex) {
+        if (entry.projectId === projectId) return sessionId
+      }
+      return undefined
+    },
+
+    /**
      * 解析某个会话所属的项目。
      *
      * 判据三条，先命中先用：
