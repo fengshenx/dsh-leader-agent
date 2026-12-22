@@ -37,6 +37,7 @@ import {
 import { isJumpableLink, linkRowKey, planLinkRow } from './link-row.js'
 import { slotDisplayName } from './locales.js'
 import { productIcon } from './icons.js'
+import { cardActionMarks } from './card-actions-view.js'
 
 /** 没有子卡时共用的空数组：默认参数每次建新数组会让 memo 失去意义。 */
 const NO_CHILDREN = Object.freeze([])
@@ -236,6 +237,34 @@ function childBadge(t) {
       t('board.child.badge'),
     ),
   ]
+}
+
+/**
+ * 合并 / 清理的卡面只读标记：只显示等待用户决定与已经完成。批准、拒绝与失败
+ * 留在详情，卡面不出现第二套可操作控件，也不把批准画成已完成。
+ *
+ * @param {object} props - 组件属性
+ * @param {object} props.card - 卡片
+ * @param {(key: string, params?: Record<string, unknown>) => string} props.t - 翻译函数
+ * @returns {object | null} React 元素
+ */
+function CardActionMarks({ card, t }) {
+  const marks = cardActionMarks(card, t)
+  if (marks.length === 0) return null
+  return createElement(
+    'span',
+    { className: 'dsh-leader-agent-board-card-action-marks' },
+    marks.map((mark) => createElement(
+      'span',
+      {
+        key: mark.action,
+        className: `dsh-leader-agent-board-card-action-mark dsh-leader-agent-board-card-action-mark-${mark.status}`,
+        'data-card-action-mark': mark.action,
+        'data-card-action-mark-status': mark.status,
+      },
+      mark.label,
+    )),
+  )
 }
 
 /**
@@ -457,6 +486,9 @@ function BoardCardView({
   const links = Array.isArray(card.links) ? card.links : []
   const done = card.status === 'done'
   const hasChildren = childCards.length > 0
+  const actionMarksClass = cardActionMarks(card, t).length > 0
+    ? ' dsh-leader-agent-board-card-has-action-marks'
+    : ''
   // active 父卡默认展开（记录的是「被收起」），done 父卡默认收起为一行。
   const [activeCollapsed, setActiveCollapsed] = useState(false)
   const [doneExpanded, setDoneExpanded] = useState(false)
@@ -484,7 +516,7 @@ function BoardCardView({
         createElement(
           'div',
           {
-            className: 'dsh-leader-agent-board-card-done dsh-leader-agent-board-card-done-parent-row',
+            className: 'dsh-leader-agent-board-card-done dsh-leader-agent-board-card-done-parent-row' + actionMarksClass,
             role: 'button',
             tabIndex: 0,
             onClick: openCard,
@@ -511,6 +543,7 @@ function BoardCardView({
             { className: 'dsh-leader-agent-board-done-title', title: card.title },
             card.title ?? '',
           ),
+          createElement(CardActionMarks, { card, t }),
           createElement(
             'span',
             { className: 'dsh-leader-agent-board-children-progress' },
@@ -542,9 +575,9 @@ function BoardCardView({
     return createElement(
       'div',
       {
-        className: variant === 'child'
+        className: (variant === 'child'
           ? 'dsh-leader-agent-board-card-done dsh-leader-agent-board-card-done-child'
-          : 'dsh-leader-agent-board-card-done',
+          : 'dsh-leader-agent-board-card-done') + actionMarksClass,
         role: 'button',
         tabIndex: 0,
         'data-board-child': variant === 'child' ? card.id : undefined,
@@ -559,6 +592,7 @@ function BoardCardView({
       variant === 'child' ? childBadge(t) : null,
       createElement('span', { className: 'dsh-leader-agent-board-card-number' }, `#${card.number ?? '?'}`),
       createElement('span', { className: 'dsh-leader-agent-board-done-title', title: card.title }, card.title ?? ''),
+      createElement(CardActionMarks, { card, t }),
       // 子卡完成行不展示耗时：父卡里的子卡密度已经很高，doneAt 不是验收依据
       variant !== 'child' && typeof card.doneAt === 'number'
         ? createElement('span', { className: 'dsh-leader-agent-board-done-time' }, formatDuration(card.doneAt, now))
@@ -596,6 +630,7 @@ function BoardCardView({
       t,
     }),
     createElement('span', { className: 'dsh-leader-agent-board-card-title', title: card.title }, card.title ?? ''),
+    createElement(CardActionMarks, { card, t }),
     links.length > 0
       ? createElement(BoardLinks, { links, onOpenDetail: (anchor) => onOpenDetail(card, anchor), t })
       : null,

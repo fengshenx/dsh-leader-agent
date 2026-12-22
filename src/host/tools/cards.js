@@ -10,6 +10,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { normalizeHttpUrl } from '../../shared/card-links.js'
+import { CARD_ACTION_LABELS, CARD_ACTION_STATUSES, CARD_ACTION_STATUS_LABELS, CARD_ACTION_TYPES } from '../../shared/card-actions.js'
 import { TAG_TOTAL_MAX_BYTES, TAG_TOTAL_MAX_CHARS, byteLength, charLength, formatCardTag } from '../worker-tags.js'
 import {
   LIST_DEFAULT_LIMIT,
@@ -181,12 +182,33 @@ function cardSchema() {
       parentId: { type: 'string', description: '父卡 id；只支持一层子任务' },
       links: { type: 'array', items: linkSchema() },
       slots: slotsSchema(),
+      merge: cardActionSchema(),
+      cleanup: cardActionSchema(),
       sortOrder: { type: 'number' },
       doneAt: { type: 'number' },
       createdAt: { type: 'number' },
       updatedAt: { type: 'number' },
     },
     required: ['id', 'number', 'revision', 'title', 'status', 'createdAt', 'updatedAt'],
+  }
+}
+
+/**
+ * 卡片上合并或清理记录的 JSON Schema。
+ * @returns {object} schema
+ */
+function cardActionSchema() {
+  return {
+    type: 'object',
+    properties: {
+      status: { type: 'string', enum: [...CARD_ACTION_STATUSES] },
+      requestedAt: { type: 'number' },
+      decidedAt: { type: 'number' },
+      decisionId: { type: 'string', description: '本次用户决定的唯一标识' },
+      resolvedAt: { type: 'number' },
+      summary: { type: 'string' },
+    },
+    required: ['status'],
   }
 }
 
@@ -844,6 +866,86 @@ export function createUpdateCardTool({ store, resolveProject, canWrite, isWorker
           : [],
       ]
       return warnings.length === 0 ? { card } : { card, warnings }
+    },
+  }
+}
+
+/**
+ * leader 专用的卡片操作工具：申请合并或清理，并在实际执行后回填结果。
+ *
+ * 工具只写受控记录，不运行 Git 命令。批准或拒绝来自看板用户，leader 不能
+ * 自己批准；完成或失败必须带 summary，便于用户核对实际执行结果。
+ *
+ * @param {object} options - 工具依赖
+ * @param {object} options.store - 卡片存储
+ * @param {(sessionId: string | undefined) => Promise<object | undefined>} [options.resolveProject] - 调用方项目
+ * @param {(sessionId: string | undefined) => boolean | Promise<boolean>} [options.canWrite] - 写卡身份判定
+ * @param {(sessionId: string | undefined) => boolean} [options.isWorkerSession] - worker 判定
+ * @returns {object} 工具定义
+ */
+export function createUpdateCardActionTool({ store, resolveProject, canWrite, isWorkerSession }) {
+  return {
+    name: 'update_card_action',
+    description: '申请或回填一张卡片的合并（merge）或清理（cleanup）。仅 leader 可用。这两项操作必须得到用户在看板上的明确批准：先用 transition=request 提交申请与说明，然后停止等待；不要自行批准或提前执行。用户批准后会收到通知，再实际执行操作并用 transition=complete（summary 写结果与验证证据）或 transition=fail（summary 写原因）回填。用户拒绝后不要执行；被拒或失败后可以重新申请。普通 update_card 不能修改这两项记录。',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '卡片 id。' },
+        action: { type: 'string', enum: [...CARD_ACTION_TYPES], description: 'merge：合并；cleanup：清理。' },
+        transition: {
+          type: 'string',
+          enum: ['request', 'complete', 'fail'],
+          description: 'request：向用户申请；complete：获批并实际执行成功后回填；fail：获批但实际执行失败后回填。批准与拒绝只能由用户在看板上作出。',
+        },
+        summary: { type: 'string', description: '申请时说明范围与理由；complete/fail 时必填，写明实际结果、验证证据或失败原因（最长 2000 字符）。' },
+      },
+      required: ['id', 'action', 'transition'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: { card: cardSchema() },
+        required: ['card'],
+      },
+      render(args, value) {
+        const { card } = /** @type {{ card: { number: number, title: string, merge?: object, cleanup?: object } }} */ (value)
+        const action = /** @type {'merge' | 'cleanup'} */ (args.action)
+        const record = card[action]
+        const status = record?.status
+        const label = CARD_ACTION_LABELS[action]
+        const text = `卡片 #${card.number}「${card.title}」的${label}：${CARD_ACTION_STATUS_LABELS[status]}。`
+        return [{ type: 'text', text: typeof record?.summary === 'string' ? `${text}\n说明：${record.summary}` : text }]
+      },
+      presentationMeta(args, value) {
+        return cardMeta('card', [/** @type {{ card: object }} */ (value).card])
+      },
+    },
+    async execute(args, exec) {
+      const input = /** @type {{ id: string, action: string, transition: string, summary?: string }} */ (args)
+      await assertCardWriter(exec.agent?.id, canWrite)
+      if (typeof isWorkerSession === 'function' && isWorkerSession(exec.agent?.id) === true) {
+        throw new Error('update_card_action: 只有 leader 能申请或回填合并与清理；worker 请在回报里说明需要执行的操作')
+      }
+      if (typeof input.id !== 'string' || input.id.trim() === '') throw new Error('update_card_action: id 不能为空')
+      if (!CARD_ACTION_TYPES.includes(input.action)) throw new Error(`update_card_action: action 只能是 ${CARD_ACTION_TYPES.join(' / ')}`)
+      if (!['request', 'complete', 'fail'].includes(input.transition)) {
+        throw new Error('update_card_action: transition 只能是 request / complete / fail；批准与拒绝由用户在看板上决定')
+      }
+      if (input.summary !== undefined && typeof input.summary !== 'string') throw new Error('update_card_action: summary 必须是字符串')
+      const id = input.id.trim()
+      const existing = await store.get(id)
+      if (existing === undefined) throw new Error(`卡片不存在：${id}`)
+      const project = await resolveProject?.(exec.agent?.id)
+      const owner = typeof existing.projectId === 'string' ? existing.projectId : ''
+      const scope = typeof project?.id === 'string' ? project.id : ''
+      if (owner !== '' && owner !== scope) throw new Error(`update_card_action: 卡片 ${id} 属于另一个项目，不能跨项目申请或回填操作`)
+      const action = /** @type {'merge' | 'cleanup'} */ (input.action)
+      const transition = /** @type {'request' | 'complete' | 'fail'} */ (input.transition)
+      const card = await store.transitionCardAction({
+        id, action, transition,
+        ...input.summary === undefined ? {} : { summary: input.summary },
+      })
+      return { card }
     },
   }
 }

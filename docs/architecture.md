@@ -81,7 +81,7 @@ worker 长时间没有回报时另一条链路会说话：一个 60s 的**巡查
 
 ## 卡片与看板
 
-卡片落盘在 `$DSH_HOME/dsh-leader-agent/cards.json`：编号全局递增、不复用，`revision` 做乐观并发，归档是终态，**项目归属由宿主判定**（`create_card` 时按调用方会话反查项目写 `projectId`，模型不传项目参数）。卡片可带 `parentId`（只一层）：父卡也可绑执行者，全部直接子卡 `done` 后才可完成；子卡列表反向派生，不落盘。`list_cards` 默认只列本项目，`scope=all` 才跨项目；有归属的卡只能被本项目会话改。看板详情的人工写通道是项目远程服务的 `updateCardLinks` 与 `deleteCard`：删卡直接转调 `cards.remove`，硬删并重建槽位/卡片事实索引，不经过模型工具。
+卡片落盘在 `$DSH_HOME/dsh-leader-agent/cards.json`：编号全局递增、不复用，`revision` 做乐观并发，归档是终态，**项目归属由宿主判定**（`create_card` 时按调用方会话反查项目写 `projectId`，模型不传项目参数）。卡片可带 `parentId`（只一层）：父卡也可绑执行者，全部直接子卡 `done` 后才可完成；子卡列表反向派生，不落盘。`list_cards` 默认只列本项目，`scope=all` 才跨项目；有归属的卡只能被本项目会话改。看板详情的人工写通道是项目远程服务的 `updateCardLinks`、`deleteCard` 与 `decideCardAction`：删卡直接转调 `cards.remove`，硬删并重建槽位/卡片事实索引，不经过模型工具。合并与清理各存一份受控记录（`requested` → `approved` / `rejected` → `completed` / `failed`）：Leader 用 `update_card_action` 申请与回填，用户在 `decideCardAction` 批准或拒绝；决定落盘后经通知队列唤醒当前 Leader，由它执行真实操作，插件不运行 Git。
 
 看板是**项目的看板**：一个项目一个看板，跨会话聚合，leader 与 worker 建的卡在同一处。数据源是宿主的卡片库（经项目远程通道读取），不是会话事件流——事件流是会话维度的，一个项目的卡散在多个会话里，重放既慢又会漏。卡片仍随 `tool/result` 事件的 `meta` 投影进 session log（历史完整），但那是历史，不是看板的数据源。
 
@@ -155,6 +155,7 @@ dsh 的客户端没有「第三方并列区块」这类扩展点，本 bundle �
 | 读 worker 回报 | 完成通知 | 本 bundle 的唤醒器 |
 | 回看 worker 的会话回合（不唤醒） | `read_worker_session` | 本 bundle（读宿主的 `sessionQuery.readSession`） |
 | 建卡 / 改卡 / 查卡 | `create_card` / `update_card` / `list_cards` | 本 bundle |
+| 申请 / 回填卡片合并与清理 | `update_card_action` | 本 bundle（仅 leader） |
 | 读单卡（worker） | `read_card` | 本 bundle |
 
 ## 宿主契约与架构约束
