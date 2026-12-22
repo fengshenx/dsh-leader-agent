@@ -27,6 +27,7 @@ export const LEADER_ONLY_TOOLS = Object.freeze([
   'update_worker',
   'message_worker',
   'read_worker_session',
+  'update_card_action',
 ])
 
 /**

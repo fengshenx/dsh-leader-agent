@@ -46,6 +46,7 @@ import { describeTurnFailure } from '../shared/turn-failure.js'
 import { foldTurns, renderTranscript } from './worker-transcript.js'
 import { workerReportSource } from '../shared/worker-report.js'
 import { stallNoticeSummary, workerStallSource } from '../shared/worker-stall.js'
+import { cardActionNotification, cardActionRecord, cardActionSource } from '../shared/card-actions.js'
 import {
   STALL_THRESHOLD_MS,
   STALL_TICK_MS,
@@ -134,6 +135,8 @@ const DELIVERED = 'delivered'
 const RETRYABLE = 'retryable'
 /** 投递结果：不可重试——已达自动续行上限，再投也是同一个结果。 */
 const EXHAUSTED = 'exhausted'
+/** 投递结果：通知已被另一条通道消费，本次没有投出。 */
+const SKIPPED = 'skipped'
 
 /**
  * 把派工记录里的模型选择写成给 leader 看的短标签。
@@ -290,6 +293,7 @@ export function createDispatcher({
   workers,
   workerSessions,
   leaderIndex,
+  leaderOfProject,
   getAutoResumeLimit = () => AUTO_RESUME_LIMIT_DEFAULT,
   resolveWorkerCwd,
   archivedSessionIds,
@@ -316,6 +320,80 @@ export function createDispatcher({
   // 绑卡归属校验要同时读调用方项目与卡片；只给一半会静默少一道闸。
   if ((typeof resolveProject === 'function') !== (typeof getCard === 'function')) {
     throw new Error('dsh-leader-agent: createDispatcher 的 resolveProject 与 getCard 必须成对提供，否则跨项目绑卡校验会静默失效')
+  }
+  /**
+   * 按通知种类选宿主消息来源；未知种类沿用 worker 回报的旧格式。
+   *
+   * @param {object} notification - 通知记录
+   * @returns {object} 宿主消息 source
+   */
+  function noticeSource(notification) {
+    if (notification.notice === 'card-action') {
+      return cardActionSource(
+        notification.cardId,
+        notification.cardNumber,
+        notification.action,
+        notification.decision,
+        notification.summary ?? '',
+      )
+    }
+    if (notification.notice === 'stalled') {
+      // 巡查提醒不是 worker 的产物：换一个 source kind，界面才不会把「沉寂」
+      // 渲染成一次交付。
+      return workerStallSource(
+        notification.name ?? notification.label,
+        notification.childId,
+        notification.summary ?? notification.text.split('\n')[0] ?? '',
+        {
+          runStartedAt: notification.runStartedAt,
+          lastReportAt: notification.lastReportAt,
+        },
+      )
+    }
+    return workerReportSource(
+      // 本轮改名（label → name）之前落盘的通知只有 label，读旧队列时退回它。
+      notification.name ?? notification.label,
+      notification.childId,
+      // 改造前落盘的记录没有 summary / report / outcome：摘要退回正文首行
+      // （与当时的算法一致），回报正文与终态按缺省处理。
+      notification.summary ?? notification.text.split('\n')[0] ?? '',
+      notification.report ?? '',
+      notification.outcome ?? 'completed',
+    )
+  }
+  /**
+   * 看板决定在投递时是否仍然有效。
+   *
+   * leader 忙时通知留在等待表里；它可能在这个 turn 内已经从卡片上下文看到决定并回填完成，
+   * 或用户已拒绝后 leader 又重新申请。此时旧通知不能再投，否则会诱导重复执行清理等操作。
+   * 读卡失败时保守照常投递：决定已经落盘，宁可让 leader 核对当前卡片，也不能静默吞掉用户决定。
+   *
+   * @param {object} notification - card-action 通知
+   * @returns {Promise<boolean>} 是否仍应投递
+   */
+  async function cardActionNoticeIsLive(notification) {
+    if (typeof getCard !== 'function') return true
+    try {
+      const card = await getCard(notification.cardId)
+      const record = cardActionRecord(card, notification.action)
+      const expected = notification.decision === 'approve' ? 'approved' : 'rejected'
+      return record?.status === expected
+        && record.decidedAt === notification.decidedAt
+        && (notification.decisionId === undefined || record.decisionId === notification.decisionId)
+    } catch {
+      return true
+    }
+  }
+  /** @param {object} notification - 通知记录 */
+  function isProjectCardAction(notification) {
+    return notification.notice === 'card-action'
+      && typeof notification.projectId === 'string' && notification.projectId !== ''
+  }
+  /** @param {object} notification - 通知记录 */
+  function cardActionTarget(notification) {
+    if (!isProjectCardAction(notification)) return notification.parentSessionId
+    if (typeof leaderOfProject === 'function') return leaderOfProject(notification.projectId)
+    return notification.parentSessionId
   }
   /** @type {Map<string, object>} 派工记录，key 为 worker 会话 id */
   const inflight = new Map()
@@ -356,6 +434,12 @@ export function createDispatcher({
   const waiting = new Map()
   /** @type {ReturnType<typeof setInterval> | undefined} 空闲检测定时器 */
   let idleTimer = undefined
+  /** @type {ReturnType<typeof setInterval> | undefined} 项目看板决定的独立重试定时器 */
+  let cardActionTimer = undefined
+  /** @type {boolean} 项目看板决定的重试是否正在跑 */
+  let retryingCardActions = false
+  /** @type {boolean} 重试读盘期间是否又有新决定入队，结束后需要重新检查 */
+  let cardActionWakeRequested = false
   /** @type {Set<string>} 正在投递的通知 id：同一条通知只投一次。 */
   const delivering = new Set()
   /** @type {boolean} 空闲检测是否正在跑：轮询重入会重复投递，用它当闸门。 */
@@ -403,12 +487,12 @@ export function createDispatcher({
    * @param {object} agent - 父会话的 agent 活对象
    * @returns {Promise<string>} 投递结果：`delivered` / `retryable` / `exhausted`
    */
-  async function deliverNow(notification, agent) {
+  async function deliverNow(notification, agent, targetSessionId = notification.parentSessionId) {
     // 幂等闸：轮询重入、补投与轮询并发时，同一条通知只投一次。
     if (delivering.has(notification.id)) return RETRYABLE
     delivering.add(notification.id)
     try {
-      return await deliverOnce(notification, agent)
+      return await deliverOnce(notification, agent, targetSessionId)
     } finally {
       delivering.delete(notification.id)
     }
@@ -419,43 +503,35 @@ export function createDispatcher({
    *
    * @param {object} notification - 通知记录
    * @param {object} agent - 父会话的 agent 活对象
-   * @returns {Promise<string>} 投递结果：`delivered` / `retryable` / `exhausted`
+   * @param {string} targetSessionId - 本次选定的收件会话
+   * @returns {Promise<string>} 投递结果：`delivered` / `retryable` / `exhausted` / `skipped`
    */
-  async function deliverOnce(notification, agent) {
-    const used = resumeCounts.get(notification.parentSessionId) ?? 0
+  async function deliverOnce(notification, agent, targetSessionId) {
+    const used = resumeCounts.get(targetSessionId) ?? 0
     const limit = getAutoResumeLimit()
-    if (used >= limit) {
+    // 看板上的用户决定是用户直接下发的指令，不是自动续行；额度用尽也必须送达。
+    const userDecision = notification.notice === 'card-action'
+    if (userDecision) {
+      const pending = await store.listPending()
+      if (!pending.some((entry) => entry.id === notification.id)) return SKIPPED
+      if (!(await cardActionNoticeIsLive(notification))) {
+        // 过期通知也要消费掉落盘记录，否则补投通道会反复计数它。
+        await store.markDelivered(notification.id)
+        return DELIVERED
+      }
+      if (isProjectCardAction(notification) && cardActionTarget(notification) !== targetSessionId) return RETRYABLE
+    }
+    if (!userDecision && used >= limit) {
       // 不可重试：上限不会自己涨，再试一次也是同一个结果。写盘与日志交给调用方，
       // 那里知道还有多少条在等。
       return EXHAUSTED
     }
     const message = createUserMessage(
       [{ type: 'text', text: notification.text }],
-      // 巡查提醒不是 worker 的产物：换一个 source kind，界面才不会把「沉寂」
-      // 渲染成一次交付。
-      notification.notice === 'stalled'
-        ? workerStallSource(
-          notification.name ?? notification.label,
-          notification.childId,
-          notification.summary ?? notification.text.split('\n')[0] ?? '',
-          {
-            runStartedAt: notification.runStartedAt,
-            lastReportAt: notification.lastReportAt,
-          },
-        )
-        : workerReportSource(
-          // 本轮改名（label → name）之前落盘的通知只有 label，读旧队列时退回它。
-          notification.name ?? notification.label,
-          notification.childId,
-          // 改造前落盘的记录没有 summary / report / outcome：摘要退回正文首行
-          // （与当时的算法一致），回报正文与终态按缺省处理。
-          notification.summary ?? notification.text.split('\n')[0] ?? '',
-          notification.report ?? '',
-          notification.outcome ?? 'completed',
-        ),
+      noticeSource(notification),
     )
     injected.add(message.id)
-    resumeCounts.set(notification.parentSessionId, used + 1)
+    if (!userDecision) resumeCounts.set(targetSessionId, used + 1)
     try {
       agent.followup(message)
     } catch (error) {
@@ -499,42 +575,69 @@ export function createDispatcher({
    * @param {object} [parentAgent] - 派工时持有的父 agent 活对象
    * @returns {Promise<string>} 投递结果：`delivered` / `retryable` / `exhausted`
    */
-  async function deliver(notification, parentAgent) {
+  async function deliver(notification, parentAgent, { quiet = false } = {}) {
     if (closed) {
-      await store.markUndelivered(notification.id, '插件已卸载，等待下次启动后补投')
+      if (!quiet) await store.markUndelivered(notification.id, '插件已卸载，等待下次启动后补投')
       return RETRYABLE
     }
-    if (disposed.has(notification.parentSessionId)) {
-      await store.markUndelivered(notification.id, '父会话已销毁，等待重新打开后补投')
-      return RETRYABLE
-    }
-    const agent = await resolveParentAgent(notification.parentSessionId, parentAgent)
-    if (agent === undefined) {
-      await store.markUndelivered(notification.id, '父会话当前不可达')
-      return RETRYABLE
-    }
-    if (agent.status !== 'idle') {
-      const list = waiting.get(notification.parentSessionId) ?? []
-      // 记下当时的 agent 活对象：空闲检测里没有第二个入口能拿到它
-      if (!list.some((item) => item.notification.id === notification.id)) {
-        list.push({ notification, agent })
+    const routed = isProjectCardAction(notification)
+    for (;;) {
+      const target = cardActionTarget(notification)
+      if (typeof target !== 'string' || target === '') {
+        if (!quiet) await store.markUndelivered(notification.id, '项目当前没有 leader，等待任命后补投')
+        return RETRYABLE
       }
-      waiting.set(notification.parentSessionId, list)
-      await store.markUndelivered(notification.id, '父会话正忙，等待空闲后投递')
-      ensureIdleTimer()
-      return RETRYABLE
-    }
-    const result = await deliverNow(notification, agent)
-    if (result === EXHAUSTED) {
-      await markExhausted(notification, (await store.listPending()).length)
-      // 条目留在等待表里并打标记：上限复位后还能重新投，不能就此丢掉。
-      const list = waiting.get(notification.parentSessionId) ?? []
-      if (!list.some((item) => item.notification.id === notification.id)) {
-        list.push({ notification, agent, exhausted: true })
+      if (disposed.has(target)) {
+        if (!quiet) {
+          await store.markUndelivered(
+            notification.id,
+            routed ? '当前 leader 会话已销毁，等待重新打开后补投' : '父会话已销毁，等待重新打开后补投',
+          )
+        }
+        return RETRYABLE
       }
-      waiting.set(notification.parentSessionId, list)
+      const fallback = parentAgent?.id === target ? parentAgent : undefined
+      const agent = await resolveParentAgent(target, fallback)
+      // 项目决定不押在调用时的 leader 上：异步解析期间换人，本轮作废后按最新索引重路由。
+      if (routed && cardActionTarget(notification) !== target) continue
+      if (agent === undefined) {
+        if (!quiet) {
+          await store.markUndelivered(
+            notification.id,
+            routed ? '当前 leader 会话不可达，等待恢复后补投' : '父会话当前不可达',
+          )
+        }
+        return RETRYABLE
+      }
+      if (agent.status !== 'idle') {
+        // 项目决定不进按旧会话归组的等待表，独立轮询会再次读取当前 leader。
+        if (routed) {
+          if (!quiet) await store.markUndelivered(notification.id, '当前 leader 正忙，等待空闲后投递')
+          return RETRYABLE
+        }
+        const list = waiting.get(notification.parentSessionId) ?? []
+        // 记下当时的 agent 活对象：空闲检测里没有第二个入口能拿到它
+        if (!list.some((item) => item.notification.id === notification.id)) {
+          list.push({ notification, agent })
+        }
+        waiting.set(notification.parentSessionId, list)
+        await store.markUndelivered(notification.id, '父会话正忙，等待空闲后投递')
+        ensureIdleTimer()
+        return RETRYABLE
+      }
+      const result = await deliverNow(notification, agent, target)
+      if (result === RETRYABLE && routed && cardActionTarget(notification) !== target) continue
+      if (result === EXHAUSTED) {
+        await markExhausted(notification, (await store.listPending()).length)
+        // 条目留在等待表里并打标记：上限复位后还能重新投，不能就此丢掉。
+        const list = waiting.get(notification.parentSessionId) ?? []
+        if (!list.some((item) => item.notification.id === notification.id)) {
+          list.push({ notification, agent, exhausted: true })
+        }
+        waiting.set(notification.parentSessionId, list)
+      }
+      return result
     }
-    return result
   }
 
   /**
@@ -559,6 +662,59 @@ export function createDispatcher({
     }, IDLE_POLL_MS)
     // 空闲检测不该拖住进程退出：dsh 退出时通知仍在落盘队列里，重启后补投。
     idleTimer.unref?.()
+  }
+
+  /**
+   * 启动项目看板决定的独立重试定时器。
+   * @returns {void}
+   */
+  function ensureCardActionTimer() {
+    if (closed) return
+    if (retryingCardActions) cardActionWakeRequested = true
+    if (cardActionTimer !== undefined) return
+    cardActionTimer = setInterval(() => {
+      if (retryingCardActions) return
+      retryingCardActions = true
+      void retryProjectCardActions()
+        .catch((error) => {
+          logger(`dsh-leader-agent: 看板决定通知重试失败：${error instanceof Error ? error.message : String(error)}`)
+        })
+        .finally(() => {
+          retryingCardActions = false
+          if (cardActionWakeRequested) {
+            cardActionWakeRequested = false
+            ensureCardActionTimer()
+          }
+        })
+    }, IDLE_POLL_MS)
+    cardActionTimer.unref?.()
+  }
+
+  /** @returns {void} */
+  function stopCardActionTimer() {
+    if (cardActionTimer === undefined) return
+    clearInterval(cardActionTimer)
+    cardActionTimer = undefined
+  }
+
+  /**
+   * 重试落盘的项目看板决定：无 leader、leader 正忙或会话暂不可达都等下一拍。
+   * 这里只读队列，不把每次“仍未投出”写回磁盘。
+   * @returns {Promise<void>} 一轮处理完成
+   */
+  async function retryProjectCardActions() {
+    if (closed) return
+    const pending = await store.listPending()
+    const hasProjectDecision = pending.some(isProjectCardAction)
+    if (!hasProjectDecision) {
+      stopCardActionTimer()
+      return
+    }
+    for (const notification of pending) {
+      if (closed) return
+      if (!isProjectCardAction(notification)) continue
+      await deliver(notification, undefined, { quiet: true })
+    }
   }
 
   /**
@@ -1958,6 +2114,52 @@ export function createDispatcher({
     updateWorker,
 
     /**
+     * 把用户在交付看板上的合并或清理决定送给当前 leader。
+     *
+     * 决定已经落盘；通知入队或投递失败只记日志并留给补投通道，不能把决定回滚，
+     * 也不能让看板把失败误报成未批准。带项目归属的通知只记录项目，由投递与重试
+     * 按项目当前 leader 路由；parentSessionId 只用于没有项目归属的旧调用。
+     *
+     * @param {{ card: object, action: 'merge' | 'cleanup', decision: 'approve' | 'reject', parentSessionId?: string }} input - 决定与旧调用的收件提示
+     * @returns {Promise<string>} 投递结果
+     */
+    async notifyCardAction({ card, action, decision, parentSessionId }) {
+      const { summary, text } = cardActionNotification(card, action, decision)
+      const record = cardActionRecord(card, action)
+      const decidedAt = record?.decidedAt ?? now()
+      const decisionId = typeof record?.decisionId === 'string' ? record.decisionId : undefined
+      const projectId = typeof card.projectId === 'string' && card.projectId !== '' ? card.projectId : undefined
+      const hintedLeader = projectId !== undefined && typeof leaderOfProject === 'function'
+        ? leaderOfProject(projectId)
+        : parentSessionId
+      const notification = {
+        id: `card-action-${card.id}-${action}-${decision}-${decidedAt}-${decisionId ?? randomUUID()}`,
+        notice: 'card-action',
+        parentSessionId: typeof hintedLeader === 'string' ? hintedLeader : '',
+        ...projectId === undefined ? {} : { projectId },
+        cardId: card.id,
+        cardNumber: card.number,
+        cardTitle: card.title,
+        action,
+        decision,
+        decidedAt,
+        ...decisionId === undefined ? {} : { decisionId },
+        summary,
+        text,
+        createdAt: now(),
+        attempts: 0,
+      }
+      try {
+        await store.enqueue(notification)
+        if (projectId !== undefined) ensureCardActionTimer()
+        return await deliver(notification, undefined)
+      } catch (error) {
+        logger(`dsh-leader-agent: 投递卡片 #${card.number} 的${action}决定失败：${error instanceof Error ? error.message : String(error)}`)
+        return RETRYABLE
+      }
+    },
+
+    /**
      * 立刻扫一遍巡查（不等下一拍）。
      *
      * 定时节拍是生产路径；这里给测试一个可注入时刻的确定性入口。
@@ -1987,9 +2189,10 @@ export function createDispatcher({
      */
     async redeliverPending(agent) {
       const pending = await store.listPending()
+      if (pending.some(isProjectCardAction)) ensureCardActionTimer()
       let delivered = 0
       for (const notification of pending) {
-        if (notification.parentSessionId !== agent.id) continue
+        if (cardActionTarget(notification) !== agent.id) continue
         // 重启后盘上的巡查提醒已经没有在飞轮次可对应。补投一条「15 分钟没回报」
         // 只会让 leader 去查一个早已结束的轮次，和「重启不重新生成提醒」的意图
         // 相反：直接丢弃，不占用一次唤醒与自动续行额度。
@@ -2017,9 +2220,10 @@ export function createDispatcher({
     async redeliverPendingFor(parentSessionId) {
       if (typeof parentSessionId !== 'string' || parentSessionId === '') return 0
       const pending = await store.listPending()
+      if (pending.some(isProjectCardAction)) ensureCardActionTimer()
       let delivered = 0
       for (const notification of pending) {
-        if (notification.parentSessionId !== parentSessionId) continue
+        if (cardActionTarget(notification) !== parentSessionId) continue
         // 与 `redeliverPending` 同一条边界：接管时盘上的过期巡查提醒不再补投。
         if (notification.notice === 'stalled' && !stalledNoticeIsLive(notification)) {
           await store.discard(notification.id)
@@ -2045,6 +2249,7 @@ export function createDispatcher({
         clearInterval(idleTimer)
         idleTimer = undefined
       }
+      stopCardActionTimer()
       waiting.clear()
       alertAt.clear()
       openTurns.clear()

@@ -14,7 +14,7 @@ import {
 import { dirname, join } from 'node:path'
 import { withFileLockSync, writeFileAtomicSync } from './atomic-write.mjs'
 import { COPIED_PROFILE_FILES, deriveProfilePackage, mergeCredentialRefs, parseWebUrlLine, planNodeModules } from './dev-plan.mjs'
-import { commandLaunchError, spawnCommand } from './spawn-command.mjs'
+import { commandLaunchError, spawnCommand, spawnCommandSync } from './spawn-command.mjs'
 
 /**
  * 按源 profile 派生出目标 profile 目录。
@@ -176,9 +176,17 @@ export function spawnDshWeb({
     child.once('exit', onExit)
   })
 
-  /** 先 TERM 等退出，超时再 KILL：直接 KILL 会留下半写的数据文件。 */
+  /**
+   * 先 TERM 等退出，超时再 KILL：直接 KILL 会留下半写的数据文件。
+   * Windows 的子进程是 cmd 外壳，必须按进程树终止，否则真正的 dsh 会留下来占用数据根。
+   */
   const stop = async () => {
     if (child.exitCode !== null || child.signalCode !== null) return
+    if (process.platform === 'win32') {
+      spawnCommandSync({ command: 'taskkill', args: ['/PID', String(child.pid), '/T', '/F'], stdio: 'ignore', windowsHide: true })
+      if (await waitForExit(5_000)) return
+      throw new Error(`dsh web 进程树 ${child.pid} 在 taskkill 后仍未退出`)
+    }
     child.kill('SIGTERM')
     if (await waitForExit(5_000)) return
     child.kill('SIGKILL')

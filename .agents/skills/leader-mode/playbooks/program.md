@@ -17,6 +17,7 @@
 | 回看 worker 的会话过程（不唤醒它） | `read_worker_session` |
 | 建卡 | `create_card` |
 | 改卡（带 `expectedRevision`） | `update_card` |
+| 申请或回填卡片合并、清理 | `update_card_action` |
 | 查卡 | `list_cards` |
 
 派工分两步：`spawn_worker` 只建常驻 worker 会话并立即返回会话 id，**不产生模型调用**；`message_worker` 投递第一条消息时才开工。分两步是为了让槽位绑定先落盘——第一条任务请求组装时角色槽位与卡片事实就已经在上下文里。worker 那一轮结束时自动唤醒你并附完成通知，同一轮里可连派多个工。

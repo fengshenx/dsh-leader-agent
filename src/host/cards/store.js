@@ -23,6 +23,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { CARD_ACTION_LABELS, CARD_ACTION_TYPES, cardActionRecord } from '../../shared/card-actions.js'
 
 const STORE_VERSION = 1
 
@@ -341,6 +342,60 @@ export function createCardStore({ home, io = defaultIo, clock = Date.now } = {})
     },
 
     /**
+     * 推进卡片的合并或清理记录。
+     *
+     * 状态只能沿固定路径变化：leader 申请（request）→ 用户批准或拒绝
+     * （approve / reject）→ leader 在实际执行后回填 completed / failed。拒绝或失败
+     * 后可以重新申请；已完成是终态，避免再次执行已完成的破坏性操作。普通
+     * update_card 不能写这两个字段，所有变更都经过这里校验。
+     *
+     * @param {object} input - 状态变更输入
+     * @param {string} input.id - 卡片 id
+     * @param {'merge' | 'cleanup'} input.action - 操作种类
+     * @param {'request' | 'approve' | 'reject' | 'complete' | 'fail'} input.transition - 状态变更
+     * @param {string} [input.summary] - 申请说明或执行结果；完成/失败时必填
+     * @returns {Promise<object>} 更新后的卡片
+     */
+    async transitionCardAction({ id, action, transition, summary }) {
+      return serialize(async () => {
+        if (typeof id !== 'string' || id.trim() === '') throw new Error('卡片操作：id 不能为空')
+        if (!CARD_ACTION_TYPES.includes(action)) throw new Error(`卡片操作：action 只能是 ${CARD_ACTION_TYPES.join(' / ')}`)
+        const transitions = ['request', 'approve', 'reject', 'complete', 'fail']
+        if (!transitions.includes(transition)) throw new Error(`卡片操作：transition 只能是 ${transitions.join(' / ')}`)
+        const store = await readStore(file, recoverFromCorruption, io)
+        const card = store.cards.find((item) => item.id === id.trim())
+        if (card === undefined) throw new Error(`卡片不存在：${id.trim()}`)
+        // 归档禁止新的申请或决定，但已批准的操作仍要允许 leader 回填真实执行结果。
+        if (card.status === 'archived' && transition !== 'complete' && transition !== 'fail') throw new Error(`卡片 #${card.number} 已归档，归档是终态，不能再变更${CARD_ACTION_LABELS[action]}状态`)
+        const existing = cardActionRecord(card, action)
+        const label = CARD_ACTION_LABELS[action]
+        const now = clock()
+        let nextAction
+        if (transition === 'request') {
+          if (existing?.status === 'requested') throw new Error(`卡片 #${card.number} 的${label}申请已在等待用户批准，不要重复申请`)
+          if (existing?.status === 'approved') throw new Error(`卡片 #${card.number} 的${label}已获用户批准，等待 leader 执行并回填，不要重复申请`)
+          if (existing?.status === 'completed') throw new Error(`卡片 #${card.number} 的${label}已完成，不能再次申请`)
+          const note = normalizeActionSummary(summary, false)
+          const summaryField = note === undefined ? {} : { summary: note }
+          nextAction = { status: 'requested', requestedAt: now, ...summaryField }
+        } else if (transition === 'approve' || transition === 'reject') {
+          if (existing?.status !== 'requested') throw new Error(`卡片 #${card.number} 的${label}当前没有等待用户决定的申请`)
+          // 时间戳可能相同；通知凭本次决定的唯一标识区分先后两次批准或拒绝。
+          nextAction = { ...existing, status: transition === 'approve' ? 'approved' : 'rejected', decidedAt: now, decisionId: randomUUID() }
+        } else {
+          if (existing?.status !== 'approved') throw new Error(`卡片 #${card.number} 的${label}尚未获得用户批准，不能回填${transition === 'complete' ? '完成' : '失败'}`)
+          const note = normalizeActionSummary(summary, true)
+          nextAction = { ...existing, status: transition === 'complete' ? 'completed' : 'failed', resolvedAt: now, summary: note }
+        }
+        const next = { ...card, [action]: nextAction, revision: (card.revision ?? 0) + 1, updatedAt: now }
+        store.cards[store.cards.indexOf(card)] = next
+        await writeStore(store)
+        rebuildIndexes(store.cards, slotIndex, cardIndex)
+        return next
+      })
+    },
+
+    /**
      * 从卡片库删除一张卡。
      *
      * 删除是破坏性操作，没有 tombstone 可恢复；编号原样保留在 `counter` 里，
@@ -622,6 +677,7 @@ function rebuildIndexes(cards, slotTarget, cardTarget) {
         revision: typeof card.revision === 'number' ? card.revision : 0,
         spec: typeof card.spec === 'string' ? card.spec : '',
         links: Array.isArray(card.links) ? card.links : [],
+        ...cardActionFacts(card),
         ...parent === undefined ? {} : { parent: cardRelationSummary(parent) },
         children: children.map(cardRelationSummary),
       })
@@ -795,3 +851,39 @@ function isSameContent(current, next) {
   return JSON.stringify(currentRest) === JSON.stringify(nextRest)
 }
 
+/**
+ * 取卡片上已经存在的合并与清理记录，复制后交给会话事实索引。
+ *
+ * @param {object} card - 卡片
+ * @returns {object} 操作名到记录副本的映射；没有记录时为空对象
+ */
+function cardActionFacts(card) {
+  const facts = {}
+  for (const action of CARD_ACTION_TYPES) {
+    const record = cardActionRecord(card, action)
+    if (record !== undefined) facts[action] = { ...record }
+  }
+  return facts
+}
+
+/**
+ * 规范化操作记录上的说明。申请时可省略；完成与失败必须给出可核对的结果。
+ *
+ * @param {unknown} value - 说明文本
+ * @param {boolean} required - 是否必填
+ * @returns {string | undefined} 去掉首尾空白后的文本
+ */
+function normalizeActionSummary(value, required) {
+  if (value === undefined) {
+    if (required) throw new Error('卡片操作：回填完成或失败时必须提供 summary')
+    return undefined
+  }
+  if (typeof value !== 'string') throw new Error('卡片操作：summary 必须是字符串')
+  const text = value.trim()
+  if (text === '') {
+    if (required) throw new Error('卡片操作：回填完成或失败时 summary 不能为空')
+    return undefined
+  }
+  if ([...text].length > 2000) throw new Error('卡片操作：summary 最长 2000 个字符')
+  return text
+}

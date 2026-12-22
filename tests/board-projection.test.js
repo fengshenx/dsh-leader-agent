@@ -446,33 +446,65 @@ test('删除后从看板列表摘掉同 id 的卡，其余保持原引用', () =
   assert.deepEqual(removeCardFromList([first], 'missing'), [first])
 })
 
-test('详情与删除确认只跟着列表里还在的卡', () => {
-  const first = { id: 'c1', title: '一' }
+test('详情、删除确认与决定确认只跟着列表里还在的卡', () => {
+  const first = { id: 'c1', title: '一', merge: { status: 'requested' } }
   const second = { id: 'c2', title: '二' }
   const detail = { card: first, anchor: { left: 1 } }
+  const decision = { card: first, action: 'merge', decision: 'approve' }
 
   // 卡还在：返回原引用，调用方不需要重建状态。
-  const kept = reconcileBoardOverlays([first, second], detail, first)
+  const kept = reconcileBoardOverlays([first, second], detail, first, decision)
   assert.equal(kept.detail, detail)
   assert.equal(kept.pendingDelete, first)
+  assert.equal(kept.pendingDecision, decision)
 
-  // 轮询把列表清空（另一窗口删掉最后一张卡）：两个浮层一起收掉。空列表的提前
+  // 轮询把列表清空（另一窗口删掉最后一张卡）：三个浮层一起收掉。空列表的提前
   // return 不渲染它们，状态留着会在下一张卡到达时把旧确认框重新弹出来。
-  const emptied = reconcileBoardOverlays([], detail, first)
+  const emptied = reconcileBoardOverlays([], detail, first, decision)
   assert.equal(emptied.detail, null)
   assert.equal(emptied.pendingDelete, null)
+  assert.equal(emptied.pendingDecision, null)
 
   // 列表里还有别的卡，但浮层指向的那张已经没了：只收掉指向它的那个。
-  const missing = reconcileBoardOverlays([second], detail, first)
+  const missing = reconcileBoardOverlays([second], detail, first, decision)
   assert.equal(missing.detail, null)
   assert.equal(missing.pendingDelete, null)
-  const present = reconcileBoardOverlays([first], detail, second)
+  assert.equal(missing.pendingDecision, null)
+  const present = reconcileBoardOverlays([first], detail, second, decision)
   assert.equal(present.detail, detail)
   assert.equal(present.pendingDelete, null)
+  assert.equal(present.pendingDecision, decision)
+
+  // 决定确认指向另一张已从列表消失的卡时，详情与删除确认不受影响。
+  const gone = reconcileBoardOverlays([first], detail, first, { ...decision, card: { id: 'c3' } })
+  assert.equal(gone.detail, detail)
+  assert.equal(gone.pendingDelete, first)
+  assert.equal(gone.pendingDecision, null)
+  assert.equal(reconcileBoardOverlays([first], detail, first, undefined).pendingDecision, null)
 
   // 没有浮层时不去造新对象。
-  assert.deepEqual(reconcileBoardOverlays([first], null, null), { detail: null, pendingDelete: null })
-  assert.deepEqual(reconcileBoardOverlays(undefined, null, null), { detail: null, pendingDelete: null })
+  assert.deepEqual(reconcileBoardOverlays([first], null, null), { detail: null, pendingDelete: null, pendingDecision: null })
+  assert.deepEqual(reconcileBoardOverlays(undefined, null, null), { detail: null, pendingDelete: null, pendingDecision: null })
+})
+
+test('决定确认只对当前列表中仍为 requested 的同一动作保留', () => {
+  const oldCard = { id: 'c1', title: '一', merge: { status: 'requested' }, cleanup: { status: 'requested' } }
+  const decision = { card: oldCard, action: 'merge', decision: 'approve' }
+  const latestRequested = { ...oldCard, merge: { status: 'requested' } }
+  assert.equal(reconcileBoardOverlays([latestRequested], null, null, decision).pendingDecision, decision, '轮询仍为 requested 时保留原确认对象')
+
+  for (const status of ['approved', 'rejected', 'completed', 'failed']) {
+    const latest = { ...latestRequested, merge: { status } }
+    assert.equal(reconcileBoardOverlays([latest], null, null, decision).pendingDecision, null, `当前卡已 ${status} 时收起旧确认框`)
+  }
+  assert.equal(reconcileBoardOverlays([{ ...latestRequested, merge: undefined }], null, null, decision).pendingDecision, null, '动作被清空时收起旧确认框')
+
+  const cleanupDecision = { card: oldCard, action: 'cleanup', decision: 'reject' }
+  const onlyCleanupRequested = { ...latestRequested, merge: { status: 'approved' }, cleanup: { status: 'requested' } }
+  assert.equal(reconcileBoardOverlays([onlyCleanupRequested], null, null, cleanupDecision).pendingDecision, cleanupDecision, '只检查确认框对应的动作')
+  assert.equal(reconcileBoardOverlays([onlyCleanupRequested], null, null, decision).pendingDecision, null, '已批准的动作不能保留旧确认框')
+  const onlyMergeRequested = { ...latestRequested, merge: { status: 'requested' }, cleanup: { status: 'rejected' } }
+  assert.equal(reconcileBoardOverlays([onlyMergeRequested], null, null, cleanupDecision).pendingDecision, null, '另一动作仍待确认也不能保留已决定的动作确认框')
 })
 
 test('父子投影：直接子卡按编号升序，父卡同状态时子卡不占根行', () => {

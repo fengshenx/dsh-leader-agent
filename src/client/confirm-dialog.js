@@ -21,7 +21,7 @@ import { ModalShell } from './modal-shell.js'
  * @param {string} props.confirmLabel - 确认按钮文案
  * @param {string} props.cancelLabel - 取消按钮文案
  * @param {boolean} props.danger - 确认按钮是否用危险色
- * @param {boolean} props.busy - 正在执行，禁用按钮
+ * @param {boolean} props.busy - 正在执行，禁用按钮与关闭入口
  * @param {string} props.error - 错误文案
  * @param {() => void} props.onConfirm - 确认
  * @param {() => void} props.onCancel - 取消
@@ -44,6 +44,7 @@ export function ConfirmDialog({
     onClose: onCancel,
     title,
     closeLabel: cancelLabel,
+    closeDisabled: busy,
     description,
     children: error === ''
       ? null

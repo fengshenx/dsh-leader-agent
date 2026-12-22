@@ -201,6 +201,38 @@ ${signalStyleText('dsh-leader-agent-board-signal')}
   color: var(--dsw-alias-label-primary);
 }
 
+/* 合并与清理在卡面只读：等待确认、已完成用文字直接说明，颜色只作辅助。
+   批准、拒绝、失败与摘要留在详情，卡面不增加第二套可操作控件。 */
+.dsh-leader-agent-board-card-action-marks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.dsh-leader-agent-board-card-action-mark {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  corner-shape: round;
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dsh-leader-agent-board-card-action-mark-requested {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.dsh-leader-agent-board-card-action-mark-completed {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
 /* 链接行：与标题同左缘（卡面 padding）。默认一行，放不下的由「+N」收起；
    padding-bottom 1px 给 3px 下划线的下沉留位，否则收起态的 overflow 会裁掉它 */
 .dsh-leader-agent-board-card-links {
@@ -654,6 +686,23 @@ ${signalStyleText('dsh-leader-agent-board-signal')}
   white-space: nowrap;
 }
 
+/* done 行默认单行；带合并 / 清理标记时把徽章放到第二行，避免长语言文案把
+   可省略的标题挤到不可读。 */
+.dsh-leader-agent-board-card-done.dsh-leader-agent-board-card-has-action-marks {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.dsh-leader-agent-board-card-done .dsh-leader-agent-board-card-action-marks {
+  flex: none;
+  margin-top: 0;
+}
+
+.dsh-leader-agent-board-card-done.dsh-leader-agent-board-card-has-action-marks .dsh-leader-agent-board-card-action-marks {
+  order: 1;
+  flex-basis: 100%;
+}
+
 .dsh-leader-agent-board-done-time {
   flex: none;
   font-family: var(--ds-font-family-code);
@@ -891,6 +940,122 @@ ${signalStyleText('dsh-leader-agent-board-signal')}
 .dsh-leader-agent-card-detail-status-done {
   background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);
   color: var(--dsw-alias-state-success-primary);
+}
+
+/* 合并与清理：状态常驻，只有等待用户决定时才出现批准 / 拒绝。批准只是允许
+   leader 执行；完成状态由宿主回填，界面不把批准画成已合并或已清理。 */
+.dsh-leader-agent-card-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.dsh-leader-agent-card-action {
+  padding: 8px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.dsh-leader-agent-card-action-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dsh-leader-agent-card-action-name {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.dsh-leader-agent-card-action-status {
+  padding: 1px 6px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-interactive-bg-hover);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.dsh-leader-agent-card-action-status-requested {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.dsh-leader-agent-card-action-status-approved {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.dsh-leader-agent-card-action-status-rejected,
+.dsh-leader-agent-card-action-status-failed {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.dsh-leader-agent-card-action-status-completed {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.dsh-leader-agent-card-action-summary {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.dsh-leader-agent-card-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.dsh-leader-agent-card-action-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.dsh-leader-agent-card-action-button-approve {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+@media (hover: hover) {
+  .dsh-leader-agent-card-action-button:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  .dsh-leader-agent-card-action-button-approve:hover {
+    background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  }
+}
+
+.dsh-leader-agent-card-action-button:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
 .dsh-leader-agent-card-detail-body {

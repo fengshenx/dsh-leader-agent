@@ -23,7 +23,7 @@ import { createReadWorkerTool } from './tools/read-worker.js'
 import { createListWorkersTool } from './tools/list-workers.js'
 import { createListWorkerModelsTool } from './tools/list-worker-models.js'
 import { createUpdateWorkerTool } from './tools/update-worker.js'
-import { createCreateCardTool, createUpdateCardTool, createListCardsTool, createReadCardTool } from './tools/cards.js'
+import { createCreateCardTool, createUpdateCardTool, createUpdateCardActionTool, createListCardsTool, createReadCardTool } from './tools/cards.js'
 import { createNotificationStore } from './notification-store.js'
 import { createSettingsStore } from './settings-store.js'
 import { resolveDshHome } from './home-paths.js'
@@ -130,6 +130,12 @@ export function createBundleTools({
       cardBindingsOf,
       workers,
       logger,
+    }),
+    createUpdateCardActionTool({
+      store: cards,
+      resolveProject,
+      canWrite: canWriteCards,
+      isWorkerSession,
     }),
     createListCardsTool({ store: cards, resolveProject, workerFacts }),
     createReadCardTool({
@@ -258,16 +264,6 @@ export function apply(ctx) {
       logger(`dsh-leader-agent: 摘除项目会话的历史工作区挂载失败：${error instanceof Error ? error.message : String(error)}`)
     })
   })
-  // 归档会话后的收尾（摘卡 + 摘派工登记）也走这条通道：归档本身由宿主的
-  // `workspaces` 服务执行，浏览器侧只负责按顺序调用。
-  createProjectRemote({
-    service: projectService,
-    cards,
-    workers,
-    workerSessions,
-    settings,
-    ctx,
-  })
 
   const dispatcher = createDispatcher({
     ctx,
@@ -280,6 +276,8 @@ export function apply(ctx) {
     resolveWorkerCwd: (sessionId) => projectService.directoryOfLeader(sessionId),
     // 派工前要确认调用方是 leader，且索引真的读出来了，不能靠工具面的宽松放行。
     leaderIndex: projectService,
+    // 看板决定属于项目而非某次换人前的 leader：每次投递都按最新索引找人。
+    leaderOfProject: (projectId) => projectService.leaderSessionIdOfProject(projectId),
     // 名册过滤与投递卡门禁都读宿主现状：归档集合来自工作区注册表，卡绑定来自
     // 卡片库。注册表缺失时 provider 返回 undefined（不是空数组），名册据此标明
     // 列表可能含已归档会话；两者缺失时各自降级（不限数量 / 不做门禁），不阻塞派工。
@@ -302,6 +300,20 @@ export function apply(ctx) {
   })
   inflightProbe = (sessionId) => dispatcher.hasInflight(sessionId)
   disposedReporter = (sessionId, source) => dispatcher.notifyDisposed(sessionId, source)
+
+  // 归档会话后的收尾（摘卡 + 摘派工登记）也走这条通道：归档本身由宿主的
+  // `workspaces` 服务执行，浏览器侧只负责按顺序调用。审批决定由派工器送给
+  // 项目当前 leader，派工器先装配好再注册远程服务。
+  createProjectRemote({
+    service: projectService,
+    cards,
+    workers,
+    workerSessions,
+    settings,
+    notifyCardAction: (input) => dispatcher.notifyCardAction(input),
+    logger,
+    ctx,
+  })
 
   // 装配收尾：接管动作依赖上面全部组件，现在才成形。
   handover = createLeaderHandover({ projects, workers, notifications: store, dispatcher, logger })

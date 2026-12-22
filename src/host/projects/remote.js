@@ -52,10 +52,12 @@ function buildMethodDescriptor() {
  * @param {object} options.workers - worker 登记表（`src/host/worker-registry.js`）
  * @param {object} [options.workerSessions] - worker 会话管理器（`src/host/worker-sessions.js`）
  * @param {object} [options.settings] - 插件设置存储（`src/host/settings-store.js`）；缺省时设置方法报错
+ * @param {(input: object) => Promise<string>} [options.notifyCardAction] - 把用户的合并/清理决定送给当前 leader
+ * @param {(message: string) => void} [options.logger] - 日志输出
  * @param {object} options.ctx - 宿主 Cordis 上下文
  * @returns {object} 已注册的远程服务实例
  */
-export function createProjectRemote({ service, cards, workers, workerSessions, settings, ctx }) {
+export function createProjectRemote({ service, cards, workers, workerSessions, settings, notifyCardAction, logger = () => {}, ctx }) {
   // 归档后的收尾要同时改两张表：漏传任何一张，问题都要等到会话真的被归档时才
   // 以 `Cannot read properties of undefined` 暴露，那时用户看到的是「归档失败」。
   if (typeof cards?.detachSession !== 'function') {
@@ -71,13 +73,15 @@ export function createProjectRemote({ service, cards, workers, workerSessions, s
      * @param {object} workers - worker 登记表
      * @param {object} [workerSessions] - worker 会话管理器
      * @param {object} [settings] - 插件设置存储
+     * @param {(input: object) => Promise<string>} [notifyCardAction] - 把用户的决定送给当前 leader
      */
-    constructor(service, cards, workers, workerSessions, settings) {
+    constructor(service, cards, workers, workerSessions, settings, notifyCardAction) {
       this.projects = service
       this.cards = cards
       this.workers = workers
       this.workerSessions = workerSessions
       this.settings = settings
+      this.notifyCardAction = notifyCardAction
       // 服务绑定：宿主据此认出「这个服务导出哪个命名空间」。绑定里的 service 必须
       // 指向服务实例本身，宿主会拿它与调用时取到的实例比对。
       this.typertRemote = {
@@ -285,6 +289,32 @@ export function createProjectRemote({ service, cards, workers, workerSessions, s
     }
 
     /**
+     * 记录用户对卡片合并或清理申请的批准或拒绝，并通知当前 leader。
+     *
+     * 决定先落盘再通知：通知失败不能把已保存的决定回滚。批准只表示允许执行，
+     * 完成状态仍由 leader 在实际操作后通过 `update_card_action` 回填。
+     *
+     * @param {string} id - 卡片 id
+     * @param {'merge' | 'cleanup'} action - 操作种类
+     * @param {'approve' | 'reject'} decision - 用户决定
+     * @returns {Promise<object>} 更新后的卡片
+     */
+    async decideCardAction(id, action, decision) {
+      if (typeof id !== 'string' || id === '') throw new Error('decideCardAction: id 不能为空')
+      if (!['merge', 'cleanup'].includes(action)) throw new Error('decideCardAction: action 只能是 merge / cleanup')
+      if (!['approve', 'reject'].includes(decision)) throw new Error('decideCardAction: decision 只能是 approve / reject')
+      const card = await this.cards.transitionCardAction({ id, action, transition: decision })
+      if (typeof this.notifyCardAction !== 'function') return card
+      if (typeof card.projectId !== 'string' || card.projectId === '') return card
+      try {
+        await this.notifyCardAction({ card, action, decision })
+      } catch (error) {
+        logger(`dsh-leader-agent: 通知项目 ${card.projectId} 的 leader 卡片决定失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+      return card
+    }
+
+    /**
      * 项目的槽位显示名字典。
      *
      * 看板渲染槽位 chip 时用：槽位键是机器标识，显示名由项目 `SLOTS.md` 的
@@ -352,7 +382,7 @@ export function createProjectRemote({ service, cards, workers, workerSessions, s
     value: buildMethodDescriptor(),
   })
 
-  const remote = new ProjectRemote(service, cards, workers, workerSessions, settings)
+  const remote = new ProjectRemote(service, cards, workers, workerSessions, settings, notifyCardAction)
   ctx.provide(PROJECT_REMOTE_SERVICE_KEY, remote)
   return remote
 }

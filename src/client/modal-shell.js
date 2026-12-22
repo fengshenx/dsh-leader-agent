@@ -144,8 +144,13 @@ const STYLE_TEXT = `
   color: var(--dsw-alias-label-secondary);
 }
 
+.dsh-leader-agent-modal-close:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 @media (hover: hover) {
-  .dsh-leader-agent-modal-close:hover {
+  .dsh-leader-agent-modal-close:not(:disabled):hover {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 }
@@ -288,6 +293,7 @@ function focusWithoutRing(element) {
  * @param {number} [props.width] - 卡片宽度上限（px）；缺省按 wide 的 560 / 常规 380
  * @param {boolean} [props.compact] - 紧凑卡片：去掉内容 gap、内边距与面板圆角
  * @param {HTMLElement | null} [props.restoreFocus] - 关闭后焦点落点；缺省回落到打开前的活动元素
+ * @param {boolean} [props.closeDisabled] - 关闭入口（Escape、遮罩、关闭按钮）是否禁用
  * @returns {object | null} React 元素；未打开时 null
  */
 export function ModalShell({
@@ -303,10 +309,13 @@ export function ModalShell({
   width,
   compact = false,
   restoreFocus = null,
+  closeDisabled = false,
 }) {
   const dialog = useRef(null)
   const close = useRef(onClose)
   close.current = onClose
+  const closeDisabledRef = useRef(closeDisabled)
+  closeDisabledRef.current = closeDisabled
   const restore = useRef(restoreFocus)
   restore.current = restoreFocus
 
@@ -323,7 +332,7 @@ export function ModalShell({
         const action = escapeAction(event)
         if (action === 'close') {
           event.preventDefault()
-          close.current()
+          if (!closeDisabledRef.current) close.current()
         } else if (action === 'prevent-only') {
           event.preventDefault()
         }
@@ -368,7 +377,7 @@ export function ModalShell({
     createElement('div', {
       className: 'dsh-leader-agent-modal-mask',
       'aria-hidden': 'true',
-      onClick: () => close.current(),
+      onClick: closeDisabled ? undefined : () => close.current(),
     }),
     createElement('div', {
       ref: dialog,
@@ -388,6 +397,7 @@ export function ModalShell({
             type: 'button',
             className: 'dsh-leader-agent-modal-close',
             'aria-label': closeLabel,
+            disabled: closeDisabled,
             onClick: () => close.current(),
           }, productIcon('close-outline', { size: 14 })),
         ),

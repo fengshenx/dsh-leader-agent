@@ -15,6 +15,8 @@
  * @module dsh-leader-agent/host/cards/card-context
  */
 
+import { CARD_ACTION_LABELS, CARD_ACTION_STATUS_LABELS, CARD_ACTION_TYPES, cardActionRecord } from '../../shared/card-actions.js'
+
 /** 注入项的上下文名。 */
 export const CARD_CONTEXT_NAME = 'dsh-leader-agent:task-card'
 
@@ -50,6 +52,12 @@ export function renderCardContext({ sessionId, cardIndex }) {
     )
     if (binding.status === 'archived') {
       lines.push('', '这张卡已归档，归档是终态：没有新活可接，也不要再改它。')
+    }
+    for (const action of CARD_ACTION_TYPES) {
+      const record = cardActionRecord(binding, action)
+      if (record === undefined) continue
+      const summary = typeof record.summary === 'string' && record.summary !== '' ? `：${record.summary}` : ''
+      lines.push(`${CARD_ACTION_LABELS[action]}：${CARD_ACTION_STATUS_LABELS[record.status]}${summary}`)
     }
     // 父子关系只给一层：父卡摘要让子卡知道自己为谁服务；先绑槽位后挂子卡的
     // 卡也会带着子卡列表进入 cardIndex，父卡分支因此可达。更深的链不会出现在
