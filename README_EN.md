@@ -21,7 +21,7 @@
 
 # dsh-leader-agent
 
-**One Leader drives ten features in parallel: split the work, dispatch it, watch every task to done, collect the results, run the review.**
+**One Leader drives ten features in parallel: split the work, dispatch it, watch every task to done, collect the results, verify them.**
 A leader / worker orchestration plugin for DeepSeek Harness (dsh): project tree, delivery board, and persistent worker sessions.
 
 <p align="center">
@@ -34,7 +34,7 @@ A leader / worker orchestration plugin for DeepSeek Harness (dsh): project tree,
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/fengshenx/dsh-leader-agent/3f4723570d21d1c058826a815b940aa759830fbe/docs/assets/readme/board-en.png" alt="A delivery board with ten active cards: 1 to 10 each carry dev and review executors with running signals" width="1200">
+  <img src="https://raw.githubusercontent.com/fengshenx/dsh-leader-agent/3f4723570d21d1c058826a815b940aa759830fbe/docs/assets/readme/board-en.png" alt="A delivery board with ten active cards: 1 to 10 each carrying an executor with running signals" width="1200">
   <br>
   <sub>Captured from a real host with a local mock: one Leader, one board, ten tasks in flight</sub>
 </p>
@@ -46,7 +46,7 @@ A leader / worker orchestration plugin for DeepSeek Harness (dsh): project tree,
 | **Ten features in parallel** one worktree each, no overwrites; the Leader splits and dispatches instead of you babysitting | **See who is working** one board per project; cards show executors and signals; all subtasks done before acceptance | **Take over any time** click a slot to jump into that worker's session and see where it is stuck |
 | **Pick a model per task** strong models for heavy work, fast ones for checks; ask `list_worker_models` for routes | **Many projects at once** one Leader per project; deleting a project keeps its folder and sessions | **Stalls surface** no report for 15 minutes triggers a patrol reminder with the card and last report |
 
-The board has two views: the **work list** (above, default) is one card per task with slot chips naming the executors; the **cinematic map** draws the same board as a trunk with branches, and only running branches light up. Switch under **Settings → Leader Agent → Task board**; the choice is stored per instance.
+The board has two views: the **work list** (above, default) is one card per task with slot chips naming the executors; the **cinematic map** draws a trunk with branches, and only running branches light up. Switch under **Settings → Leader Agent → Task board**; the choice is stored per instance.
 
 ## Install
 
@@ -83,8 +83,8 @@ On Windows / Linux use the matching `runtime/cli/bin/dsh` inside the install dir
 1. **Add a project**: open **Projects** in the left rail → **Add project** → pick a folder. The project is created and bound to a Leader; the project row is the entry point.
 2. **Let the Leader explain itself**: a new Leader session shows a guide card above the composer. Click **How do I use this**, or just ask "how should I set this project up?".
 3. **Follow its lead**: it reads the current folder and `AGENTS.md`; when needed, the `init-leader-agent` skill writes `AGENTS.md`, `LEADER.md` and `SLOTS.md`, adds `worklogs/` and `worktrees/`, then walks you through cards and dispatch.
-4. **State a goal**: "land these ten workstreams this week". It opens the cards, dispatches workers, watches them finish and tells you which cards are ready for review.
-5. **Customize**: `LEADER.md` holds the Leader prompt and orchestration rules, `SLOTS.md` the per-role worker prompts. Edit the files and the next request picks them up — no session rebuild.
+4. **State a goal**: "land these ten workstreams this week". It opens cards, dispatches one worker each: that worker implements, self-checks, fixes and opens the PR; the Leader verifies the artifacts.
+5. **Customize**: `LEADER.md` holds the Leader prompt and orchestration rules, `SLOTS.md` the per-role worker prompts (only `dev` by default; add `review` for independent review). Edit them and the next request picks them up — no session rebuild.
 
 `init-leader-agent` writes the one-worktree-per-task convention into the project: task directories live under `worktrees/<task-id>/` and text records at `worklogs/<task-id>.md`. The bundle runtime does not enforce creation or cleanup; this repository's own tooling still uses `.worktrees/`. A worktree also needs its own instance and data root; see [Development](docs/development.md) and [project ownership](docs/architecture.md#项目与会话归属).
 
@@ -103,14 +103,14 @@ you ──────▶ Leader (the leader session, sole commander of the proj
       Leader wakes up ──▶ board signals update ──▶ you open any worker and keep talking
 ```
 
-The mechanism, not the prompt, guarantees this: **identity decides the tool surface** (the Leader gets `spawn_worker`, workers do not; the host trims it when the session is created); **completion is settled by the mechanism**, which wakes the Leader without polling; **workers are persistent root sessions** that cold-resume after a restart.
+The mechanism, not the prompt, guarantees: **identity decides the tool surface** (the Leader gets `spawn_worker`, workers do not; the host trims it when the session is created); **completion is settled by the mechanism**, which wakes the Leader without polling; **workers are persistent root sessions** that cold-resume after a restart.
 
 The costs are in [Known limitations](docs/limitations.md): background orchestration needs a long-lived host (headless cannot receive reports); the Leader can nudge but **cannot stop** a worker, so a truly stuck worker needs a human in its session; reports depend on the turn ending normally; the client is coupled to the host version.
 
 ## Common workflows
 
-- **From a document**: settle the requirements in writing and hand it to the Leader. It follows `LEADER.md` to split cards, dispatch, and drive implementation / review / fixes; you make the calls.
-- **From a PR**: develop in a normal session, open the PR, then hand it to the Leader for review and fix-ups.
+- **From a document**: settle the requirements in writing and hand it to the Leader. It follows `LEADER.md` to split cards, dispatch one worker each, and drive implementation and self-checks; you make the calls.
+- **From a PR**: develop in a normal session, open the PR, then let the Leader verify and fix.
 - **Ask for status**: "report the current state — which PRs can merge, what needs my decision." It answers from cards, deliverables and CI.
 
 ## Design trade-offs
@@ -138,7 +138,7 @@ A plain session is a full dsh agent session: it can run tools, edit files and de
 <details>
 <summary><b>A worker is stuck — what can I do?</b></summary>
 
-You can redirect it but **not stop it**: the host's subagent tools do not apply to these workers, and `interrupt_agent` even returns a false success. A truly stuck worker needs a human in its session. `read_worker_session` replays what it did without waking it, and 15 minutes without a report triggers a patrol reminder.
+You can redirect it but **not stop it**: host subagent tools do not apply to these workers, and `interrupt_agent` even returns a false success. A truly stuck worker needs a human in its session. `read_worker_session` replays what it did without waking it, and 15 minutes without a report triggers a patrol reminder.
 
 </details>
 
@@ -200,7 +200,7 @@ The QR code expires after 7 days and is refreshed.
 | [docs/e2e-testing.md](docs/e2e-testing.md) | Browser e2e lane and manual visual review |
 | [growing/](growing/) | Growth assets: cases, copy, sources; media lives on OSS |
 | [.agents/notes/](.agents/notes/) | Decision memory for non-trivial changes |
-| [.agents/skills/leader-mode/](.agents/skills/leader-mode/) | Protocol layer: dispatch, hand-off, scheduling, card upkeep, review verdicts |
+| [.agents/skills/leader-mode/](.agents/skills/leader-mode/) | Protocol layer: dispatch, hand-off, scheduling, card upkeep, self-check verdicts |
 
 ## Credits
 

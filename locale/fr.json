@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Leader Agent",
-    "description": "Vous décidez ; le Leader pilote : il découpe le travail, le distribue, suit chaque worker jusqu'à la fin et organise la revue. Chaque tâche atterrit sur un tableau de projet."
+    "description": "Vous décidez ; le Leader pilote : il découpe le travail, le distribue, suit chaque worker jusqu'à la fin et vérifie les résultats. Chaque tâche atterrit sur un tableau de projet."
   },
   "ui": {
     "board.child.badge": "Sous-tâche",

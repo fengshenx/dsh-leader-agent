@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Leader Agent",
-    "description": "Usted decide; el Leader impulsa: divide el trabajo, lo asigna, sigue a cada worker hasta el final y coordina la revisión. Cada tarea acaba en un tablero de proyecto."
+    "description": "Usted decide; el Leader impulsa: divide el trabajo, lo asigna, sigue a cada worker hasta el final y comprueba los resultados. Cada tarea acaba en un tablero de proyecto."
   },
   "ui": {
     "board.child.badge": "Subtarea",

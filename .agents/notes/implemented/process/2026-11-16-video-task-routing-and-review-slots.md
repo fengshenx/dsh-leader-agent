@@ -10,6 +10,8 @@ Status: implemented
 
 ## Decision
 
+> **默认编制部分已被 [默认流程改为一张卡一个 worker](2026-12-23-single-worker-flow.md) 取代**：默认流程改由同一个 `video` 串完全部阶段并按 `qa.md` 自查，`video-review` 与 `review` 降为可选角色，仅在用户明确要求独立审核且项目声明槽位时另派；`kind` 路由、四个槽位的定义与两段审核判据（现为自查清单）、代码与视频分离的结论仍然成立。
+
 - `LEADER.md` 增加任务类型路由：`研发` 走 `dev → review → CI`，`视频` 走 `video → video-review → 发布包`。`kind` 是 `create_card`/`update_card` 的卡片字段，不写在 `LEADER.md` 或 `SLOTS.md` 的配置里；`LEADER.md` 只约定取值词汇，流程由 leader 按 `kind` 选择并写进卡 `spec`，不新增运行时分支。
 - 小团队只增加两个槽位：`video` 串行完成脚本、分镜、TTS、动画、渲染、封面和发布包；`video-review` 独立审片，不改片。审核分两段：gate 1 轻审看脚本与分镜的方向，gate 2 终审看成片、封面与发布包；轻审不要求那时还不存在的成片和 `media.json`。审核会话可以在视频卡挂 `video-review`、在代码卡挂 `review`，一次只服务一张 active 卡。
 - 不新增 `script` / `visual` / `motion` / `publish` / `content-review`。脚本、视觉、渲染、发行是同一个 `video` 的不同 gate，不是五个 worker；只有审核独立，避免自审。

@@ -531,7 +531,7 @@ function BoardCardView({
   // 不计停滞；先绑槽位后挂子卡的存量卡按自己的会话判。
   const stalled = isCardStalled(card, states, now)
   const kind = cardKind(card)
-  const slots = slotStripViews(card, states, slotLabels)
+  const slots = slotStripViews(card, states)
 
   const openCard = (event) => onOpenDetail(card, event.currentTarget)
   const onKeyDown = (event) => openDetailOnKey(event, card, onOpenDetail)
@@ -663,7 +663,7 @@ function BoardCardView({
     links.length > 0
       ? createElement(BoardLinks, { links, onOpenDetail: (anchor) => onOpenDetail(card, anchor), t })
       : null,
-    // 标准卡把审核占位、未派工槽位与动作状态放在同一行；线路图模式把执行者
+    // 标准卡把槽位与动作状态放在同一行；线路图模式把执行者
     // 移到右侧竖槽成为独立节点，动作状态留在卡内顶部以便选中节点时仍可读。
     cinema
       ? null

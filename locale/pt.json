@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Leader Agent",
-    "description": "Você decide; o Leader conduz: divide o trabalho, distribui as tarefas, acompanha cada worker até a conclusão e organiza a revisão. Toda tarefa vai para um quadro de projeto."
+    "description": "Você decide; o Leader conduz: divide o trabalho, distribui as tarefas, acompanha cada worker até a conclusão e confere os resultados. Toda tarefa vai para um quadro de projeto."
   },
   "ui": {
     "board.child.badge": "Subtarefa",

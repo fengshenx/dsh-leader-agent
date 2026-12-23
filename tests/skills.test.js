@@ -34,11 +34,16 @@ test('候选带可加载的正文与目录资源基址', async () => {
   assert.doesNotMatch(definition.content, /^\s*---\s*$/m)
 })
 
-test('初始化骨架默认只含 dev 与 review 两个槽位', async () => {
+test('初始化骨架默认只声明 dev 槽位并含自查职责', async () => {
   const text = await readFile(join(skillsRoot, 'init-leader-agent', 'references', 'SLOTS.md'), 'utf8')
   assert.match(text, /^slots:\n  dev:/m)
-  assert.match(text, /^## review$/m)
-  assert.doesNotMatch(text, /^## discuss$/m)
+  assert.doesNotMatch(text, /^  review:/m)
+  assert.match(text, /^## dev$/m)
+  assert.doesNotMatch(text, /^## (?:review|discuss)$/m)
+  assert.match(text, /实现后按审查判据自查/)
+  assert.match(text, /对抗探针/)
+  assert.match(text, /自行修复/)
+  assert.match(text, /独立审核是可选路径/)
 })
 
 test('未知候选返回 undefined', async () => {
@@ -151,7 +156,7 @@ function assertInOrder(line, stages, label) {
 }
 
 const cleanupStages = [
-  ['开发、审核、合并完成', /开发、审核、合并(?:均)?完成/],
+  ['开发、审核、合并完成', /开发、(?:审核|自查)、合并(?:均)?完成/],
   ['另行取得清理授权', /另行取得清理授权/],
   ['移除 worktree', /移除[^\n]{0,10}worktree/],
   ['删除任务分支', /删除[^\n]{0,10}分支/],
@@ -184,10 +189,10 @@ test('init-leader-agent 只补缺失工作目录并保留已有内容', async ()
 
 test('工作记录模板覆盖开发到清理，记录申请审批、被拒重试与失败结果', async () => {
   const template = await readInitFile('references/worklog.md')
-  for (const heading of ['任务与验收', '分支与工作区', '开发', '审核', '合并', '清理']) {
+  for (const heading of ['任务与验收', '分支与工作区', '开发', '自查', '合并', '清理']) {
     assert.match(template, new RegExp('^## ' + heading + '$', 'm'))
   }
-  for (const field of ['验收标准', '基线', '改动摘要', '验证命令与读数', '阻断项', '返工与复审', '合并提交', 'worktree 移除结果', '分支删除结果', 'worklog 保留']) {
+  for (const field of ['验收标准', '基线', '改动摘要', '验证命令与读数', '阻断项', '返工与重跑', '合并提交', 'worktree 移除结果', '分支删除结果', 'worklog 保留']) {
     assert.ok(template.includes(field), '模板缺字段：' + field)
   }
   const sections = [['合并', markdownSection(template, '合并')], ['清理', markdownSection(template, '清理')]]
@@ -206,7 +211,7 @@ test('工作记录模板覆盖开发到清理，记录申请审批、被拒重�
   assert.equal((template.match(/^- 失败与重试：/gm) ?? []).length, 2, '合并与清理都保留失败与重试')
   assert.match(template, /由 leader 独占维护/)
   assert.match(template, /每阶段完成即更新/)
-  assert.match(template, /保留历次审核轮次/)
+  assert.match(template, /保留历次自查轮次/)
   assert.match(template, /不贴大段原始日志/)
   const skill = await readInitFile('SKILL.md')
   for (const forbidden of ['截图', '二进制', '压缩包', '构建产物', '依赖', '源码副本', 'worktree 副本', '大段原始日志']) {
@@ -223,12 +228,12 @@ test('worklogs 只由 leader 维护，并记录申请、审批、失败重试与
     readWorklogNote(),
   ])
   assert.match(skill, /worklogs\/[^\n]*只由 leader 写入/)
-  assert.match(skill, /worker 与 reviewer 不写 worklog/)
+  assert.match(skill, /worker 不写 worklog/)
   assert.match(skill, /绝对 worktree 路径、绝对 worklog 路径、分支与基线/)
   assert.match(leader, /worklogs\/[^\n]*由 leader 独占维护/)
   assert.match(leader, /绝对 worktree 路径、绝对 worklog 路径、分支与基线/)
   assert.match(conventions, /worklogs\/[^\n]*由 leader 独占写入/)
-  assert.match(conventions, /worker 与 reviewer 不写 worklog/)
+  assert.match(conventions, /worker 不写 worklog/)
   const docs = [['SKILL', skill], ['LEADER', leader], ['conventions', conventions], ['getting-started', guide], ['Agent Note', note]]
   for (const [label, text] of docs) {
     assert.match(text, /合并与清理[^\n]{0,8}分别记(?:录)?申请、审批/, `${label} 应分别记录合并与清理的申请和审批`)
@@ -260,7 +265,7 @@ test('worktree 清理按授权顺序执行，完成后标 done 只是工作流�
   assert.match(step, /update_card\(\{ id, status: 'done' \}\)/, '上手指南第 6 步应保留 update_card 调用')
 })
 
-test('dev 与 review 的目录边界允许只读参考与工具缓存', async () => {
+test('dev 与可选 review 的目录边界允许只读参考与工具缓存', async () => {
   const [slots, conventions, skill, guide, note] = await Promise.all([
     readInitFile('references/SLOTS.md'),
     readInitFile('references/conventions.md'),
@@ -274,17 +279,17 @@ test('dev 与 review 的目录边界允许只读参考与工具缓存', async ()
     assert.match(text, /任一不符立即停/, `${label} 应要求不一致立即停报`)
     assert.match(text, /任务源码改动、生成物与提交只落在[^\n]{0,20}worktree/, `${label} 应把任务产物限制在自己的 worktree`)
     assert.match(text, /只读项目根已有文档或记录作参考/, `${label} 应允许只读项目根的文档或记录`)
-    assert.match(text, /不得改动项目根主 checkout、他人的 worktree 或分支/, `${label} 应禁止改动主 checkout 与他人工作区`)
+    assert.match(text, /不得改动(?:项目根)?主 checkout、他人的 worktree 或分支/, `${label} 应禁止改动主 checkout 与他人工作区`)
     assert.match(text, /工具自动维护的临时目录与用户级缓存不属于任务产物/, `${label} 应区分工具缓存与任务产物`)
-    assert.match(text, /隔离目录/, `${label} 应限定写盘验证的位置`)
     assert.match(text, /leader[^\n]{0,120}例外/i, `${label} 应写明 leader 的目录边界例外`)
     assert.doesNotMatch(text, /唯一可读写|只在[^\n]{0,30}内读写|不得读写项目根主 checkout|不碰项目根主 checkout/, `${label} 不应一刀切禁止读取与工具缓存`)
   }
-  assert.match(slots, /只读核验[^\n]*不改代码、不提交/)
-  assert.equal((slots.match(/不写[^\n]*worklogs\//g) ?? []).length, 2, 'dev 与 review 都不得写 worklog')
+  assert.match(slots, /独立审核是可选路径/)
+  assert.equal((slots.match(/不写[^\n]*worklogs\//g) ?? []).length, 1, '默认只声明 dev，模板只保留一条不写 worklog 的约束')
   for (const [label, text] of [['conventions', conventions], ['SKILL', skill], ['getting-started', guide], ['Agent Note', note]]) {
     assert.match(text, /review(?:er)? 只读核验，不修代码、不提交/i, `${label} 应保持 review 只读`)
     assert.match(text, /(?:不写|不得写)[^\n]{0,10}`?worklogs\/`?/, `${label} 应禁止 worker 与 reviewer 写 worklog`)
+    assert.match(text, /隔离目录/, `${label} 应限定可选独立审核写盘验证的位置`)
   }
 })
 

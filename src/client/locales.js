@@ -43,8 +43,8 @@ export const SLOT_LOCALE_NAMESPACE = 'dsh-leader-agent'
 /**
  * 槽位名到字典键。
  *
- * 内置槽位（`DEFAULT_SLOT_NAMES`）在这里必须有键；`discuss` 不在默认槽位里，
- * 保留翻译是为了项目自己加同名槽位时仍显示中文。新增内置槽位时两处一起改。
+ * 内置槽位（`DEFAULT_SLOT_NAMES`）在这里必须有键；`discuss` 与可选的 `review`
+ * 不在默认槽位里，保留翻译是为了项目自己声明同名槽位时仍显示中文。新增内置槽位时两处一起改。
  */
 export const SLOT_LABEL_KEYS = Object.freeze({
   discuss: 'slot.discuss',

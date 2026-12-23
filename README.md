@@ -21,7 +21,7 @@
 
 # dsh-leader-agent
 
-**一个 Leader 帮你并行推进 10 个 feature：拆卡、派工、盯完成、收产物、组织 Review。**
+**一个 Leader 帮你并行推进 10 个 feature：拆卡、派工、盯完成、收产物、验收。**
 DeepSeek Harness（dsh）的 leader / 执行者编排插件：项目树 + 交付看板 + 常驻 worker 会话。
 
 <p align="center">
@@ -34,7 +34,7 @@ DeepSeek Harness（dsh）的 leader / 执行者编排插件：项目树 + 交付
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/fengshenx/dsh-leader-agent/3f4723570d21d1c058826a815b940aa759830fbe/docs/assets/readme/board-zh.png" alt="交付看板上 10 张卡：#1 到 #10 每张挂开发与审核两个执行者" width="1200">
+  <img src="https://raw.githubusercontent.com/fengshenx/dsh-leader-agent/3f4723570d21d1c058826a815b940aa759830fbe/docs/assets/readme/board-zh.png" alt="交付看板上 10 张卡：#1 到 #10 每张挂执行者" width="1200">
   <br>
   <sub>真实宿主 + 本地 mock 采集：一个 Leader、一块看板、10 个并行任务</sub>
 </p>
@@ -83,8 +83,8 @@ Windows / Linux 换成安装目录里对应的 `runtime/cli/bin/dsh`；`DSH_HOME
 1. **加项目**：左栏「项目」点「加项目」，选一个目录。项目当场建好并绑定一个 Leader，项目行就是入口。
 2. **让 Leader 讲方法**：新会话还没有消息时，输入框上方有一张引导卡；点「了解怎么用」，或直接问「这个项目该怎么设置」。
 3. **按它的引导走**：它会读当前目录与 `AGENTS.md`，需要时用 `init-leader-agent` 写 `AGENTS.md`、`LEADER.md`、`SLOTS.md`，补建 `worklogs/` 与 `worktrees/`，再带你建卡与派工。
-4. **给它一个目标**：说「这周把这十件事并行做完」。它拆卡、派工、盯完成，完成后回到看板告诉你哪张能验收。
-5. **定制流程**：`LEADER.md` 写 Leader 的 prompt 与编排规则，`SLOTS.md` 按角色给 worker 写；改文件即改行为，下一次请求生效。
+4. **给它一个目标**：说「这周把这十件事并行做完」。它拆卡、派工（默认一张卡一个 worker，leader 验产物），盯完成并报可验收项。
+5. **定制流程**：`LEADER.md` 写 Leader 的 prompt 与编排规则，`SLOTS.md` 按角色给 worker 写（默认只有 `dev`）；改文件即改行为，下一次请求生效。
 
 `init-leader-agent` 会把一个任务一个 worktree 的约定写进项目：目录是 `worktrees/<任务标识>/`，文字记录是 `worklogs/<任务标识>.md`。bundle 运行时不强制创建或清理；本仓自己的工具仍用 `.worktrees/`，独立实例与数据根见[开发](docs/development.md)与[项目归属](docs/architecture.md#项目与会话归属)。
 

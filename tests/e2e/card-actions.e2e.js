@@ -453,7 +453,7 @@ test('批准清理：先显示已批准等待执行，当前 leader 回填后才
   assert.deepEqual(s.problems, [], '页内不应有未处理的异常或 console 错误')
 })
 
-test('活动卡只派工开发且未申请动作：底部常显可点击的开发、未派工审核占位、合并与清理', { timeout: scenarioTimeout() }, async (t) => {
+test('活动卡只派工开发且未申请动作：底部常显可点击的开发、不补审核占位、合并与清理', { timeout: scenarioTimeout() }, async (t) => {
   const id = 'e2e-card-slot-strip'
   const title = '核查 AutoCAD 权限设置功能'
   const marker = 'MOCK-CARD-SLOT-STRIP'
@@ -475,14 +475,8 @@ test('活动卡只派工开发且未申请动作：底部常显可点击的开�
   assert.equal(await dev.evaluate((node) => node.tagName), 'BUTTON')
   assert.equal(await dev.textContent(), '开发')
 
-  const review = footer.locator('[data-board-slot-unassigned="review"]')
-  await waitForLocator(review, { description: '未声明的审核以只读占位补在底部' })
-  assert.equal(await footer.locator(':scope > [data-board-slot-unassigned="review"]').count(), 1)
-  assert.equal(await review.evaluate((node) => node.tagName), 'SPAN')
-  assert.equal(await review.getAttribute('role'), null)
-  assert.equal(await review.textContent(), '审核')
-  assert.equal(await review.getAttribute('title'), '审核：未派工')
-  assert.equal(await review.locator('button').count(), 0, '未绑定的审核占位不可点击')
+  assert.equal(await footer.locator('[data-board-slot-unassigned="review"]').count(), 0, '未声明的审核不再补只读占位')
+  assert.equal(await footer.locator('[data-board-slot-unassigned]').count(), 0, '未声明的槽位不补占位')
 
   const marks = footer.locator(':scope > .dsh-leader-agent-board-card-action-marks')
   await waitForLocator(marks, { description: '合并与清理状态与槽位同处底部动作行' })

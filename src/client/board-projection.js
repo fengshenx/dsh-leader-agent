@@ -176,27 +176,14 @@ function slotStateOf(sessionId, states) {
 /**
  * 卡面底部槽位条显示的视图。
  *
- * 保留卡片声明的空槽位；开发已派工而卡片未声明审核时补一个空的审核占位，
- * 让后续复核入口在派工前也可见。视频复核只在该项目显式声明 video-review
- * 时补占位。补出的只是显示视图，不写回卡片、不制造会话，也不参与卡片信号。
+ * 只反映卡片自己声明的槽位与绑定：保留空槽位，不按角色推断或补出占位。
  *
  * @param {object} card - 卡片
  * @param {ReadonlyMap<string, BoardSessionState>} states - 会话 id 到状态
- * @param {Record<string, string> | undefined} labels - 项目下发的槽位显示名
  * @returns {BoardSlotView[]} 槽位视图；未绑定的槽位 sessionId 为空串、状态为 empty
  */
-export function slotStripViews(card, states, labels) {
-  const views = slotViewsForCard(card, states)
-  const isBound = (name) => views.some((view) => view.name === name && view.sessionId !== '')
-  const isDeclared = (name) => views.some((view) => view.name === name)
-  if (isBound('dev') && !isDeclared('review')) {
-    views.push({ name: 'review', sessionId: '', state: 'empty' })
-  }
-  const videoReviewLabel = labels?.['video-review']
-  if (isBound('video') && !isDeclared('video-review') && typeof videoReviewLabel === 'string' && videoReviewLabel !== '') {
-    views.push({ name: 'video-review', sessionId: '', state: 'empty' })
-  }
-  return views
+export function slotStripViews(card, states) {
+  return slotViewsForCard(card, states)
 }
 
 /**

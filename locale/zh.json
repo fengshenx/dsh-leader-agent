@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Leader Agent",
-    "description": "你只负责决定，Leader 负责推进：拆解任务、派工、盯完成、组织 Review，任务落进项目看板。"
+    "description": "你只负责决定，Leader 负责推进：拆解任务、派工、盯完成并核对结果，任务落进项目看板。"
   },
   "ui": {
     "board.child.badge": "子任务",

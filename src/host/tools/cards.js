@@ -132,8 +132,8 @@ function linkSchema() {
  * 槽位绑定的 JSON Schema。
  *
  * 槽位名是机器标识：小写 ASCII 字母、数字、下划线、连字符，最长 32 字符（显示名
- * 走 `SLOTS.md` 的 `label`）。名字不是固定枚举——`properties` 里的 dev / review
- * 只是常见示例，其余名字由 `additionalProperties: true` 放行。
+ * 走 `SLOTS.md` 的 `label`）。名字不是固定枚举——`properties` 里的 dev 是默认
+ * 槽位示例，项目自行声明的其余槽位（如 review）由 `additionalProperties: true` 放行。
  *
  * 只能用宿主执行子集里的关键字（`type` / `properties` / `required` /
  * `additionalProperties` 布尔值 / `items` / `enum` / `const` 与注释字段）：本 schema
@@ -150,11 +150,6 @@ function slotsSchema() {
     type: 'object',
     properties: {
       dev: {
-        type: 'object',
-        properties: { sessionId: { type: 'string' } },
-        required: ['sessionId'],
-      },
-      review: {
         type: 'object',
         properties: { sessionId: { type: 'string' } },
         required: ['sessionId'],
@@ -1042,7 +1037,7 @@ async function resolveReadTargetCard({ sessionId, input, store, cardBindingsOf }
   if (bindings.length === 0) {
     throw new Error('read_card: 你没有绑定任何卡——任务可能已被 leader 关闭或改派；先回报现状、等指示。要读别的卡请传 cardId 或 number')
   }
-  // 同一张卡可以同时挂多个槽位（如 dev + review），唯一性按卡片算、不按绑定条数算。
+  // 同一张卡可以同时挂多个槽位（默认流程只挂 dev，独立审核时再挂 review），唯一性按卡片算、不按绑定条数算。
   const cards = [...new Map(bindings.map((binding) => [binding.cardId, binding])).values()]
   if (cards.length > 1) {
     const candidates = cards

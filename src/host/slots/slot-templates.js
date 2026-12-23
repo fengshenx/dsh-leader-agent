@@ -57,11 +57,11 @@ export function isValidSlotName(name) {
 /**
  * 零合法槽位时回落的默认槽位名。
  *
- * 默认两角色 dev/review 对应实现与审查，是每次交付都绕不开的两步；需求讨论由
- * leader 在派工前自己完成，不占一个槽位。回落而非留空，是为了让没写 `SLOTS.md`
- * 的项目仍有一份可用的槽位骨架。
+ * 默认单角色 dev 由同一个 worker 完成实现、自查、修复与交付；独立审核只在项目
+ * 自行声明 review 等槽位且用户明确要求时另派。需求讨论由 leader 在派工前自己完成，
+ * 不占一个槽位。回落而非留空，是为了让没写 `SLOTS.md` 的项目仍有一份可用的槽位骨架。
  */
-export const DEFAULT_SLOT_NAMES = Object.freeze(['dev', 'review'])
+export const DEFAULT_SLOT_NAMES = Object.freeze(['dev'])
 
 /**
  * 读一个槽位元数据字段。

@@ -148,9 +148,9 @@ test('没有 frontmatter、空 label 或正文缺节时按未声明处理', () =
   assert.equal(orphan.has('audit'), false)
 })
 
-test('默认槽位只有 dev 与 review', () => {
-  // 需求讨论由 leader 在派工前自己完成，不占槽位；这条是产品口径，别在回落里悄悄加回来。
-  assert.deepEqual([...DEFAULT_SLOT_NAMES], ['dev', 'review'])
+test('默认槽位只有 dev', () => {
+  // 一张卡默认一个 worker 走完全程；独立审核只在用户明确要求且项目声明槽位时另派，别在回落里悄悄加回来。
+  assert.deepEqual([...DEFAULT_SLOT_NAMES], ['dev'])
 })
 
 test('文件缺失时回落默认槽位名，正文为空', async () => {

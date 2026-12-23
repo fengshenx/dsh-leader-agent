@@ -107,36 +107,35 @@ test('槽位状态按会话状态映射，读不到状态时是 unknown 而不�
   )
 })
 
-test('卡面槽位保留已声明角色，为开发补上未派工的审核占位，不改卡片绑定', () => {
+test('卡面槽位只反映卡片声明的槽位与绑定，不为开发补审核占位', () => {
   const source = card({ slots: { dev: { sessionId: 's1' } } })
   const views = slotStripViews(source, states([
     ['s1', sessionState({ running: true })],
   ]), { dev: '开发', review: '审核' })
   assert.deepEqual(views, [
     { name: 'dev', sessionId: 's1', state: 'running' },
-    { name: 'review', sessionId: '', state: 'empty' },
   ])
   assert.deepEqual(source.slots, { dev: { sessionId: 's1' } })
   assert.deepEqual(slotBindingsOf(source), [{ name: 'dev', sessionId: 's1' }])
 })
 
-test('卡面占位不重复、不抢卡片信号，项目声明视频复核角色后才补对应占位', () => {
+test('卡面不补视频复核占位，显式声明的槽位与空槽照常保留', () => {
   assert.deepEqual(
-    slotStripViews(card({ slots: { dev: { sessionId: 's1' }, review: { sessionId: 's2' } } }), new Map(), undefined),
+    slotStripViews(card({ slots: { dev: { sessionId: 's1' }, review: { sessionId: 's2' } } }), new Map()),
     [
       { name: 'dev', sessionId: 's1', state: 'unknown' },
       { name: 'review', sessionId: 's2', state: 'unknown' },
     ],
   )
   assert.deepEqual(
-    slotStripViews(card({ slots: { dev: { sessionId: 's1' }, review: {} } }), new Map(), undefined),
+    slotStripViews(card({ slots: { dev: { sessionId: 's1' }, review: {} } }), new Map()),
     [
       { name: 'dev', sessionId: 's1', state: 'unknown' },
       { name: 'review', sessionId: '', state: 'empty' },
     ],
   )
   assert.deepEqual(
-    slotStripViews(card({ slots: { dev: {}, extra: {} } }), new Map(), undefined),
+    slotStripViews(card({ slots: { dev: {}, extra: {} } }), new Map()),
     [
       { name: 'dev', sessionId: '', state: 'empty' },
       { name: 'extra', sessionId: '', state: 'empty' },
@@ -145,18 +144,11 @@ test('卡面占位不重复、不抢卡片信号，项目声明视频复核角�
   const video = card({ slots: { video: { sessionId: 'v1' } } })
   assert.deepEqual(
     slotStripViews(video, new Map(), { video: '视频', 'video-review': '视频复核' }),
-    [
-      { name: 'video', sessionId: 'v1', state: 'unknown' },
-      { name: 'video-review', sessionId: '', state: 'empty' },
-    ],
+    [{ name: 'video', sessionId: 'v1', state: 'unknown' }],
   )
   assert.deepEqual(
-    slotStripViews(video, new Map(), { video: '视频' }).map((view) => view.name),
-    ['video'],
-  )
-  assert.deepEqual(
-    slotStripViews(video, new Map(), { video: '视频', 'video-review': '' }).map((view) => view.name),
-    ['video'],
+    slotStripViews(card({ slots: { video: { sessionId: 'v1' }, 'video-review': {} } }), new Map()).map((view) => view.name),
+    ['video', 'video-review'],
   )
 })
 

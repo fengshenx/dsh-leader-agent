@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Leader Agent",
-    "description": "Sie entscheiden; der Leader treibt voran: Er zerlegt die Arbeit, verteilt sie, begleitet jeden Worker bis zum Abschluss und organisiert das Review. Jede Aufgabe landet auf einem Projekt-Board."
+    "description": "Sie entscheiden; der Leader treibt voran: Er zerlegt die Arbeit, verteilt sie, begleitet jeden Worker bis zum Abschluss und prüft die Ergebnisse. Jede Aufgabe landet auf einem Projekt-Board."
   },
   "ui": {
     "board.child.badge": "Unteraufgabe",
