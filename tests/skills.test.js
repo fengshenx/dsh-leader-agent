@@ -115,6 +115,114 @@ test('package.json 的 files 覆盖宿主读取的 skillsRoot', async () => {
   }
 })
 
+const initSkillDir = join(skillsRoot, 'init-leader-agent')
+
+async function readInitFile(path) {
+  return readFile(join(initSkillDir, path), 'utf8')
+}
+
+test('init-leader-agent 只补缺失工作目录并保留已有内容', async () => {
+  const text = await readInitFile('SKILL.md')
+  assert.match(text, /只创建缺失的/)
+  assert.match(text, /已有目录保留/)
+  assert.match(text, /重复执行[^。]*不得清空/)
+  assert.match(text, /初始化为空目录/)
+  assert.match(text, /非 git 项目[^\n]*git init/)
+  assert.match(text, /不自动改[^\n]*\.gitignore/)
+  assert.match(text, /不为不存在的任务预建 worktree 或分支/)
+})
+
+test('工作记录模板覆盖开发到清理并只收文字', async () => {
+  const template = await readInitFile('references/worklog.md')
+  for (const heading of ['任务与验收', '分支与工作区', '开发', '审核', '合并', '清理']) {
+    assert.match(template, new RegExp('^## ' + heading + '$', 'm'))
+  }
+  for (const field of ['验收标准', '基线', '改动摘要', '验证命令与读数', '阻断项', '返工与复审', '合并提交', 'worktree 移除结果', '分支删除结果', 'worklog 保留']) {
+    assert.ok(template.includes(field), '模板缺字段：' + field)
+  }
+  assert.equal((template.match(/^- 授权：/gm) ?? []).length, 2, '合并与清理各需一条授权记录')
+  assert.match(template, /由 leader 独占维护/)
+  assert.match(template, /每阶段完成即更新/)
+  assert.match(template, /保留历次审核轮次/)
+  assert.match(template, /不贴大段原始日志/)
+  const skill = await readInitFile('SKILL.md')
+  for (const forbidden of ['截图', '二进制', '压缩包', '构建产物', '依赖', '源码副本', 'worktree 副本', '大段原始日志']) {
+    assert.ok(skill.includes(forbidden), 'SKILL 应禁止保存：' + forbidden)
+  }
+})
+
+test('worklogs 只由 leader 维护，简报给绝对路径与基线', async () => {
+  const [skill, leader, conventions] = await Promise.all([
+    readInitFile('SKILL.md'),
+    readInitFile('references/LEADER.md'),
+    readInitFile('references/conventions.md'),
+  ])
+  assert.match(skill, /worklogs\/[^\n]*只由 leader 写入/)
+  assert.match(skill, /worker 与 reviewer 不写 worklog/)
+  assert.match(skill, /绝对 worktree 路径、绝对 worklog 路径、分支与基线/)
+  assert.match(leader, /worklogs\/[^\n]*由 leader 独占维护/)
+  assert.match(leader, /绝对 worktree 路径、绝对 worklog 路径、分支与基线/)
+  assert.match(conventions, /worklogs\/[^\n]*由 leader 独占写入/)
+  assert.match(conventions, /worker 与 reviewer 不写 worklog/)
+})
+
+test('worktree 清理要求四步完成与授权，阻塞时保留并留 worklog', async () => {
+  const [skill, leader, conventions] = await Promise.all([
+    readInitFile('SKILL.md'),
+    readInitFile('references/LEADER.md'),
+    readInitFile('references/conventions.md'),
+  ])
+  assert.match(skill, /只有开发、审核、合并、清理全部完成且授权齐备/)
+  assert.match(skill, /合并获批不等于清理获批/)
+  assert.match(skill, /未完成、未合并或被阻塞[^\n]*保留 worktree 与分支/)
+  assert.match(skill, /不得因磁盘压力、卡标 done 或开始新任务而提前删除/)
+  assert.match(skill, /清理完成后[^\n]*继续保留/)
+  assert.match(leader, /开发、审核、合并、清理四步全部完成并取得所需授权/)
+  assert.match(leader, /未完成、未合并或被阻塞时保留两者并记录原因/)
+  assert.match(leader, /不因磁盘压力、卡标 done 或新任务提前删/)
+  assert.match(leader, /清理后保留 worklog/)
+  assert.match(conventions, /只有开发、审核、合并、清理四步全部完成且所需授权齐备/)
+  assert.match(conventions, /未完成、未合并或被阻塞的任务保留 worktree 与分支并记录原因/)
+  assert.match(conventions, /卡标 done、磁盘压力不是提前删除的依据/)
+  assert.match(conventions, /清理后 worklog 继续保留/)
+})
+
+test('dev 与 review 的目录边界写入 SLOTS 与约定', async () => {
+  const [slots, conventions, skill] = await Promise.all([
+    readInitFile('references/SLOTS.md'),
+    readInitFile('references/conventions.md'),
+    readInitFile('SKILL.md'),
+  ])
+  assert.match(slots, /开工先确认当前目录/)
+  assert.match(slots, /git rev-parse --show-toplevel/)
+  assert.match(slots, /git branch --show-current/)
+  assert.match(slots, /只在分配给自己的/)
+  assert.match(slots, /不碰项目根主 checkout、别人的 worktree/)
+  assert.match(slots, /只读核验[^\n]*不改代码、不提交/)
+  assert.match(slots, /隔离目录/)
+  assert.equal((slots.match(/不写[^\n]*worklogs\//g) ?? []).length, 2, 'dev 与 review 都不得写 worklog')
+  assert.match(conventions, /dev 唯一可读写、构建与提交的目录/)
+  assert.match(conventions, /开工先确认当前目录、git toplevel 与当前分支和简报一致/)
+  assert.match(conventions, /reviewer 只读核验，不修代码、不提交/)
+  assert.match(conventions, /leader 给的隔离目录/)
+  assert.match(skill, /dev 只在自己的 worktree 内读写、构建与提交/)
+  assert.match(skill, /review 只读核验，不修代码/)
+})
+
+test('init-leader-agent 的相对链接指向工作记录模板', async () => {
+  const skill = await readInitFile('SKILL.md')
+  const links = [...skill.matchAll(/\]\(([^)]+)\)/g)].map(match => match[1].split('#')[0])
+  const link = links.find(candidate => candidate.endsWith('references/worklog.md'))
+  assert.ok(link, 'SKILL.md 应链接到 references/worklog.md')
+  const resolved = resolve(initSkillDir, link)
+  assert.equal(relative(initSkillDir, resolved).split(sep).join('/'), 'references/worklog.md')
+  assert.match(await readFile(resolved, 'utf8'), /^# <任务标题>$/m)
+  const guide = await readFile(join(bundleRoot, 'docs', 'getting-started.md'), 'utf8')
+  const guideLink = [...guide.matchAll(/\]\(([^)]+)\)/g)].map(match => match[1].split('#')[0]).find(candidate => candidate.endsWith('references/worklog.md'))
+  assert.ok(guideLink, '上手指南应链接到工作记录模板')
+  assert.equal(resolve(bundleRoot, 'docs', guideLink), resolved)
+})
+
 /**
  * 递归列出目录下的文件，返回相对目录的 POSIX 路径。
  * @param {string} directory - 目录绝对路径

@@ -15,12 +15,20 @@ slots:
 
 `model` / `effort` 是绑到这个槽位时的默认模型；没写就回落 leader 当前模型；模型 id 与 effort 可用 `list_worker_models` 查。派工和复用承接该槽位时，缺 model 用槽位默认、缺 effort 用槽位 effort；同卡续聊不重置，显式同名值优先。
 
-> 这是骨架：把每节正文换成这个项目对这类角色的要求。需要单独的讨论角色就自己加一节 `## discuss` 并在 frontmatter 补上声明；不需要的槽位整节删掉，frontmatter 里对应声明一起删。
+> 这是骨架：每节的目录边界是最低规则，初始化后不删，可按项目加严；把 TODO 换成这个项目对这类角色的要求。需要单独的讨论角色就自己加一节 `## discuss` 并在 frontmatter 补上声明；不需要的槽位整节删掉，frontmatter 里对应声明一起删。
 
 ## dev
 
-TODO：实现者开工前要读什么、改动范围与工作区约定、提交前要跑的验证。
+- 开工先确认当前目录、`git rev-parse --show-toplevel` 和 `git branch --show-current` 的结果与简报中的 worktree 绝对路径、分支一致；任一不符立即停并回报 leader。
+- 只在分配给自己的 `worktrees/<任务标识>/` 内读写、构建与提交；不碰项目根主 checkout、别人的 worktree 或他们的分支。
+- 不写 `worklogs/`。结束回报交齐改动摘要、提交、验证命令与读数、未决项与阻断，供 leader 入账。
+
+TODO：这个项目对 dev 的开工前阅读、改动范围、验证与提交要求。
 
 ## review
+
+- 只读核验简报指定的 worktree 与提交：不改代码、不提交，不在 dev 的 worktree 落任何改动。
+- 需要执行会写盘的验证时，在 leader 提供的隔离目录进行，回报命令、读数与隔离位置。
+- 不写 `worklogs/`；回报审核范围、轮次、结论、阻断项与可核验证据，供 leader 入账。
 
 TODO：审查者的判据与严重度分级、结论要带什么证据、发现问题怎么退回。

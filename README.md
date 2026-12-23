@@ -82,11 +82,11 @@ Windows / Linux 换成安装目录里对应的 `runtime/cli/bin/dsh`；`DSH_HOME
 
 1. **加项目**：左栏「项目」点「加项目」，选一个目录。项目当场建好并绑定一个 Leader，项目行就是入口。
 2. **让 Leader 讲方法**：新会话还没有消息时，输入框上方有一张引导卡；点「了解怎么用」，或直接问「这个项目该怎么设置」。
-3. **按它的引导走**：它会读当前目录与 `AGENTS.md`，需要时用 `init-leader-agent` 写 `LEADER.md` / `SLOTS.md`，再带你建卡与派工。
+3. **按它的引导走**：它会读当前目录与 `AGENTS.md`，需要时用 `init-leader-agent` 写 `AGENTS.md`、`LEADER.md`、`SLOTS.md`，补建 `worklogs/` 与 `worktrees/`，再带你建卡与派工。
 4. **给它一个目标**：说「这周把这十件事并行做完」。它拆卡、派工、盯完成，完成后回到看板告诉你哪张能验收。
 5. **定制流程**：`LEADER.md` 写 Leader 的 prompt 与编排规则，`SLOTS.md` 按角色给 worker 写；改文件即改行为，下一次请求生效。
 
-一个人一个 worktree 是本仓的约定（不是 bundle 的硬性要求），建好 worktree 后还要独立实例与数据根，见[开发](docs/development.md)与[项目归属](docs/architecture.md#项目与会话归属)。
+`init-leader-agent` 会把一个任务一个 worktree 的约定写进项目：目录是 `worktrees/<任务标识>/`，文字记录是 `worklogs/<任务标识>.md`。bundle 运行时不强制创建或清理；本仓自己的工具仍用 `.worktrees/`，独立实例与数据根见[开发](docs/development.md)与[项目归属](docs/architecture.md#项目与会话归属)。
 
 ## 它是怎么跑的
 
@@ -139,7 +139,7 @@ Windows / Linux 换成安装目录里对应的 `runtime/cli/bin/dsh`；`DSH_HOME
 <details>
 <summary><b>它会动我的仓库、会话或宿主吗？</b></summary>
 
-使用 worktree 时由执行者按项目约定在项目目录里建，bundle 本身不创建 worktree；不改宿主仓库、不 import 宿主内部包。卡片、项目与槽位落在 `~/.dsh/dsh-leader-agent/` 的独立存储域，不新增宿主的 session event 类型。客户端产物与宿主版本耦合，升级 dsh 时先看[已知限制](docs/limitations.md)。
+使用 worktree 时由执行者按项目约定在项目目录里建；`init-leader-agent` 的默认约定是 `worktrees/<任务标识>/` 加 `worklogs/<任务标识>.md`，bundle 运行时不创建也不清理 worktree。不改宿主仓库、不 import 宿主内部包。卡片、项目与槽位落在 `~/.dsh/dsh-leader-agent/` 的独立存储域，不新增宿主的 session event 类型。客户端产物与宿主版本耦合，升级 dsh 时先看[已知限制](docs/limitations.md)。
 
 </details>
 

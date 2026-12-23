@@ -14,7 +14,7 @@
 - 排序：拖动项目行。
 - 目录被删或移走时，打开会先提示。
 
-空 Leader 的输入框上方有引导条：了解用法或初始化 `LEADER.md` / `SLOTS.md`。
+空 Leader 的输入框上方有引导条：了解用法，或让 Leader 用 `init-leader-agent` 写项目约定并建立 `worklogs/` 与 `worktrees/`。
 
 ## 派工
 
