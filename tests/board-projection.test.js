@@ -111,7 +111,7 @@ test('卡面槽位只反映卡片声明的槽位与绑定，不为开发补审�
   const source = card({ slots: { dev: { sessionId: 's1' } } })
   const views = slotStripViews(source, states([
     ['s1', sessionState({ running: true })],
-  ]), { dev: '开发', review: '审核' })
+  ]))
   assert.deepEqual(views, [
     { name: 'dev', sessionId: 's1', state: 'running' },
   ])
@@ -143,7 +143,7 @@ test('卡面不补视频复核占位，显式声明的槽位与空槽照常保�
   )
   const video = card({ slots: { video: { sessionId: 'v1' } } })
   assert.deepEqual(
-    slotStripViews(video, new Map(), { video: '视频', 'video-review': '视频复核' }),
+    slotStripViews(video, new Map()),
     [{ name: 'video', sessionId: 'v1', state: 'unknown' }],
   )
   assert.deepEqual(
