@@ -2,7 +2,7 @@
 
 Status: implemented
 
-> **部分已被 [用户下钻聊出来的回合不再当成派工轮结算](../bug-fix/2026-11-17-user-turn-not-settled.md) 取代**：结算判据改为回合归属、文本按回合攒；本文「按会话判归属」「只给在飞会话攒文本」两条不再成立。订阅 `session/event`、`turn/end` 折叠、摘要冻结与幂等仍然有效。
+> **部分已被 [用户下钻聊出来的回合不再当成派工轮结算](../bug-fix/2026-11-17-user-turn-not-settled.md) 与 [用户直接给 worker 发消息的回合也回报 leader](../bug-fix/2026-12-23-user-turn-reports-to-leader.md) 取代**：结算判据改为回合归属、文本按回合攒；用户直接发起的回合现在也回报，用户回合消费 leader 消息时合并结算。本文「按会话判归属」「只给在飞会话攒文本」「人直接跟 worker 聊的轮次根本进不了这张表」不再成立。订阅 `session/event`、`turn/end` 折叠、摘要冻结与幂等仍然有效。
 
 ## Problem
 

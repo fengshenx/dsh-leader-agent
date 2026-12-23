@@ -320,6 +320,17 @@ function createFixture({ permissions } = {}) {
     },
 
     /**
+     * 原样重放一个 `turn/end`，不自动开新回合，用来验证宿主的重复上报。
+     *
+     * @param {string} sessionId - 会话 id
+     * @param {object} [reason] - 终态原因
+     * @returns {Promise<unknown>} 结算结果
+     */
+    replayTurnEnd(sessionId, reason = { kind: 'completed' }) {
+      return emitRaw(sessionId, { type: 'turn/end', data: { reason } })
+    },
+
+    /**
      * 只落 `turn/start`，不消费收件箱、也不补真人输入。
      *
      * 模拟模型 route 在 `preStep`/`prepareRequest` 就失败：这一轮已经打开，但
@@ -520,6 +531,30 @@ function createParent(id, delivered, status = 'idle') {
 }
 
 /**
+ * 给派工器接上真实的父会话解析入口。
+ * 纯用户回合没有派工时持有的父 agent 可回退，只能经 `sessionController.resolveAgent()` 找到 leader。
+ *
+ * @param {object} fixture - 假上下文
+ * @returns {object} 带会话解析的上下文
+ */
+function withSessionController(fixture) {
+  return {
+    ...fixture.ctx,
+    get(key) {
+      if (key === 'sessionController') {
+        return {
+          async resolveAgent(sessionId) {
+            const agent = fixture.agents.get(sessionId)
+            return agent === undefined ? { error: '会话不在内存' } : { agent }
+          },
+        }
+      }
+      return fixture.ctx.get(key)
+    },
+  }
+}
+
+/**
  * 建 worker 并投递第一条任务消息。
  *
  * 派工已两段化：`dispatch` 只建会话、不开工，任务正文由 `message` 投递。
@@ -640,10 +675,10 @@ test('worker 一轮说完话就自动回报，不需要它调任何工具', asyn
   assert.match(fixture.delivered[0].content[0].text, /状态：completed/)
 })
 
-test('人直接跟 worker 聊的轮次不打扰 leader', async () => {
+test('人直接跟 worker 聊的轮次回报 leader，带用户原话与产物', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
-  const dispatcher = makeDispatcher({ ctx: fixture.ctx, store: createNotificationStore({ home }), workers: fixture.workers })
+  const dispatcher = makeDispatcher({ ctx: withSessionController(fixture), store: createNotificationStore({ home }), workers: fixture.workers })
   const parent = createParent('parent-1', fixture.delivered)
   fixture.agents.set('parent-1', parent)
 
@@ -659,10 +694,241 @@ test('人直接跟 worker 聊的轮次不打扰 leader', async () => {
 
   // 人在这个 worker 会话里自己又问了一句：不经过派工器，没有在飞记录。
   const settled = await fixture.finishTurn(childId, { text: '顺手问一句' })
-  await new Promise((resolve) => setTimeout(resolve, 20))
+  await waitFor(() => fixture.delivered.length === 2)
 
-  assert.equal(settled, false)
+  assert.equal(settled, true)
+  const text = fixture.delivered[1].content[0].text
+  assert.match(text, /用户直接给 worker「实现派工」发了一轮消息，该轮已结束/)
+  assert.match(text, /用户消息：\n用户插话/)
+  assert.match(text, /产物摘要：\n顺手问一句/)
+  assert.match(text, /状态：completed/)
+})
+
+test('用户直接发出的原文随人工回合回报，不被派工占位文本替代', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const dispatcher = makeDispatcher({ ctx: withSessionController(fixture), store: createNotificationStore({ home }), workers: fixture.workers })
+  const parent = createParent('parent-1', fixture.delivered)
+  fixture.agents.set('parent-1', parent)
+  const record = await dispatchAndStart(dispatcher, {
+    parent,
+    initialMessage: '做一件事',
+    name: '实现派工',
+    signal: new AbortController().signal,
+  })
+  await finishWorker(dispatcher, fixture, { summary: '原任务完成' })
+  await waitFor(() => fixture.delivered.length === 1)
+
+  await fixture.startTurnBare(record.childId)
+  await fixture.emitSessionEvent(record.childId, {
+    type: 'user/message',
+    data: {
+      id: 'user-direct-1',
+      role: 'user',
+      content: [{ type: 'text', text: '临时核对发布清单' }],
+      source: { kind: 'user' },
+    },
+  })
+  await fixture.emitSessionEvent(record.childId, {
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '发布清单已核对，缺一项回滚步骤。' }] } },
+  })
+  assert.equal(await fixture.emitSessionEvent(record.childId, { type: 'turn/end', data: { reason: { kind: 'completed' } } }), true)
+  await waitFor(() => fixture.delivered.length === 2)
+  const text = fixture.delivered[1].content[0].text
+  assert.match(text, /用户直接给 worker「实现派工」发了一轮消息，该轮已结束/)
+  assert.match(text, /用户消息：\n临时核对发布清单/)
+  assert.doesNotMatch(text, /用户插话/)
+  assert.match(text, /产物摘要：\n发布清单已核对，缺一项回滚步骤。/)
+  assert.doesNotMatch(text, /原任务完成/)
+})
+
+test('普通会话里的用户回合不产生 worker 回报', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  makeDispatcher({ ctx: fixture.ctx, store: createNotificationStore({ home }), workers: fixture.workers })
+  const sessionId = 'ordinary-session'
+  await fixture.emitSessionEvent(sessionId, { type: 'turn/start', data: { turn: 1 } })
+  await fixture.emitSessionEvent(sessionId, {
+    type: 'user/message',
+    data: { id: 'ordinary-user-1', role: 'user', content: [{ type: 'text', text: '普通会话的问题' }], source: { kind: 'user' } },
+  })
+  await fixture.emitSessionEvent(sessionId, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '普通回答' }] } } })
+  assert.equal(await fixture.emitSessionEvent(sessionId, { type: 'turn/end', data: { reason: { kind: 'completed' } } }), false)
+  assert.equal(fixture.delivered.length, 0)
+})
+
+test('用户回合的回报落盘失败后保留原文与产物，下一轮补送', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const real = createNotificationStore({ home })
+  let failures = 0
+  const store = {
+    ...real,
+    enqueue: async (notification) => {
+      if (failures > 0) {
+        failures -= 1
+        throw new Error('DISK_FULL')
+      }
+      return real.enqueue(notification)
+    },
+  }
+  const logs = []
+  const dispatcher = makeDispatcher({ ctx: withSessionController(fixture), store, workers: fixture.workers, logger: (line) => logs.push(line) })
+  const parent = createParent('parent-1', fixture.delivered)
+  fixture.agents.set('parent-1', parent)
+  const record = await dispatchAndStart(dispatcher, {
+    parent,
+    initialMessage: '做一件事',
+    name: '实现派工',
+    signal: new AbortController().signal,
+  })
+  await finishWorker(dispatcher, fixture, { summary: '原任务完成' })
+  await waitFor(() => fixture.delivered.length === 1)
+
+  failures = 1
+  await fixture.startTurnBare(record.childId)
+  await fixture.emitSessionEvent(record.childId, {
+    type: 'user/message',
+    data: { id: 'user-retry-1', role: 'user', content: [{ type: 'text', text: '临时核对发布清单' }], source: { kind: 'user' } },
+  })
+  await fixture.emitSessionEvent(record.childId, {
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '发布清单已核对，缺一项回滚步骤。' }] } },
+  })
+  assert.equal(await fixture.emitSessionEvent(record.childId, { type: 'turn/end', data: { reason: { kind: 'completed' } } }), false)
+  assert.ok(logs.some((line) => /DISK_FULL/.test(line)), '落盘失败要留痕')
   assert.equal(fixture.delivered.length, 1)
+
+  assert.equal(await fixture.finishTurn(record.childId, { text: '第二轮产物' }), true)
+  await waitFor(() => fixture.delivered.length === 3)
+  const retried = fixture.delivered[1].content[0].text
+  assert.match(retried, /用户消息：\n临时核对发布清单/)
+  assert.match(retried, /产物摘要：\n发布清单已核对，缺一项回滚步骤。/)
+  assert.doesNotMatch(retried, /第二轮产物/)
+  const next = fixture.delivered[2].content[0].text
+  assert.match(next, /产物摘要：\n第二轮产物/)
+  assert.doesNotMatch(next, /临时核对发布清单/)
+})
+
+test('跨 worker 重试用户回报时按原 worker 记回报时间', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const real = createNotificationStore({ home })
+  let failNext = false
+  const store = {
+    ...real,
+    enqueue: async (notification) => {
+      if (failNext) {
+        failNext = false
+        throw new Error('DISK_FULL')
+      }
+      return real.enqueue(notification)
+    },
+  }
+  const marked = []
+  const workers = {
+    ...fixture.workers,
+    async markReported(childId, at = Date.now()) {
+      marked.push(childId)
+      return fixture.workers.markReported(childId, at)
+    },
+  }
+  const logs = []
+  const dispatcher = makeDispatcher({ ctx: withSessionController(fixture), store, workers, logger: (line) => logs.push(line) })
+  const parent = createParent('parent-1', fixture.delivered)
+  fixture.agents.set('parent-1', parent)
+  const first = await dispatchAndStart(dispatcher, {
+    parent,
+    initialMessage: '做甲任务',
+    name: '甲的派工',
+    signal: new AbortController().signal,
+  })
+  await finishWorker(dispatcher, fixture, { summary: '甲原任务完成' })
+  await waitFor(() => fixture.delivered.length === 1)
+  const beforeTheRetry = (await fixture.workers.get(first.childId)).lastReportAt
+
+  failNext = true
+  await fixture.startTurnBare(first.childId)
+  await fixture.emitSessionEvent(first.childId, {
+    type: 'user/message',
+    data: { id: 'user-other-worker-1', role: 'user', content: [{ type: 'text', text: '甲临时核对' }], source: { kind: 'user' } },
+  })
+  await fixture.emitSessionEvent(first.childId, {
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '甲核对了' }] } },
+  })
+  assert.equal(await fixture.emitSessionEvent(first.childId, { type: 'turn/end', data: { reason: { kind: 'completed' } } }), false)
+  assert.ok(logs.some((line) => /DISK_FULL/.test(line)))
+  assert.equal(fixture.delivered.length, 1)
+
+  const second = await dispatchAndStart(dispatcher, {
+    parent,
+    initialMessage: '做乙任务',
+    name: '乙的派工',
+    signal: new AbortController().signal,
+  })
+  const markStart = marked.length
+  assert.equal(await finishWorker(dispatcher, fixture, { summary: '乙原任务完成' }), true)
+  await waitFor(() => fixture.delivered.length === 3)
+  assert.deepEqual([...new Set(marked.slice(markStart))].sort(), [first.childId, second.childId].sort())
+  assert.ok((await fixture.workers.get(first.childId)).lastReportAt > beforeTheRetry)
+  assert.match(fixture.delivered[2].content[0].text, /甲临时核对/)
+})
+
+test('用户回合回报生成期间换 leader，旧快照不把回报送给退役会话', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const store = createNotificationStore({ home })
+  let gateResolve
+  const gate = new Promise((resolve) => { gateResolve = resolve })
+  let reachedResolve
+  const reached = new Promise((resolve) => { reachedResolve = resolve })
+  let armed = false
+  const workers = {
+    ...fixture.workers,
+    async get(childId) {
+      const snapshot = await fixture.workers.get(childId)
+      if (armed) {
+        armed = false
+        reachedResolve()
+        await gate
+      }
+      return snapshot
+    },
+  }
+  const dispatcher = makeDispatcher({ ctx: withSessionController(fixture), store, workers })
+  const parent = createParent('parent-1', fixture.delivered)
+  fixture.agents.set('parent-1', parent)
+  const record = await dispatchAndStart(dispatcher, {
+    parent,
+    initialMessage: '做一件事',
+    name: '实现派工',
+    signal: new AbortController().signal,
+  })
+  await finishWorker(dispatcher, fixture, { summary: '原任务完成' })
+  await waitFor(() => fixture.delivered.length === 1)
+
+  const handedOver = []
+  fixture.agents.set('parent-2', createParent('parent-2', handedOver))
+  armed = true
+  await fixture.startTurnBare(record.childId)
+  await fixture.emitSessionEvent(record.childId, {
+    type: 'user/message',
+    data: { id: 'user-handover-1', role: 'user', content: [{ type: 'text', text: '临时核对发布清单' }], source: { kind: 'user' } },
+  })
+  await fixture.emitSessionEvent(record.childId, {
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: '发布清单已核对，缺一项回滚步骤。' }] } },
+  })
+  const settlement = fixture.emitSessionEvent(record.childId, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  await reached
+  dispatcher.reassignParent('parent-1', 'parent-2')
+  gateResolve()
+  assert.equal(await settlement, true)
+  await waitFor(() => handedOver.length === 1)
+  assert.equal(fixture.delivered.length, 1)
+  assert.match(handedOver[0].content[0].text, /临时核对发布清单/)
 })
 
 test('一轮里有多个 step 时，摘要取最后一条 assistant 文本', async () => {
@@ -3120,8 +3386,8 @@ test('一轮只结算一次回报，重复上报不重复唤醒', async () => {
     signal: new AbortController().signal,
   })
   assert.equal(await finishWorker(dispatcher, fixture), true)
-  // worker 一时不确定有没有报过、又报一次：不能把 leader 唤醒两遍。
-  assert.equal(await finishWorker(dispatcher, fixture), false)
+  // 宿主重放同一个 turn/end：不能再结算一条。
+  assert.equal(await fixture.replayTurnEnd(record.childId), false)
   await waitFor(() => fixture.delivered.length === 1)
   await new Promise((resolve) => setTimeout(resolve, 20))
 
@@ -3158,7 +3424,7 @@ test('续聊并入当前轮：整轮只结算一次，不早报、不重复、�
   assert.equal(await fixture.finishTurn(record.childId, { text: '补完用例，全绿' }), true)
   assert.equal(dispatcher.inflightCount(), 0)
   // 宿主重放/重复上报同一个 turn/end：不能再结算一条。
-  assert.equal(await fixture.finishTurn(record.childId, { text: '又来一条' }), false)
+  assert.equal(await fixture.replayTurnEnd(record.childId), false)
 
   await waitFor(() => fixture.delivered.length === 1)
   await new Promise((resolve) => setTimeout(resolve, 20))
@@ -3324,7 +3590,7 @@ test('投递写盘失败不会重结算，也不会把新一轮产物标成这�
       return real.markDelivered(id)
     },
   }
-  const dispatcher = makeDispatcher({ ctx: fixture.ctx, store, workers: fixture.workers })
+  const dispatcher = makeDispatcher({ ctx: withSessionController(fixture), store, workers: fixture.workers })
   const parent = createParent('parent-1', fixture.delivered)
   fixture.agents.set('parent-1', parent)
 
@@ -3339,23 +3605,24 @@ test('投递写盘失败不会重结算，也不会把新一轮产物标成这�
   assert.equal(fixture.delivered.length, 1)
   assert.equal(dispatcher.inflightCount(), 0)
 
-  // worker 随后又跑了一轮（这一轮没有派工）：不产生第二条通知。
-  await finishWorker(dispatcher, fixture, { summary: '新一轮产物' })
-  await new Promise((resolve) => setTimeout(resolve, 20))
+  // worker 随后又由用户直接发起一轮：这是新的用户回合，应另发一条回报。
+  assert.equal(await finishWorker(dispatcher, fixture, { summary: '新一轮产物' }), true)
+  await waitFor(() => fixture.delivered.length === 2)
 
-  assert.equal(fixture.delivered.length, 1)
   assert.match(fixture.delivered[0].content[0].text, /第一轮产物/)
   assert.doesNotMatch(fixture.delivered[0].content[0].text, /新一轮产物/)
-  // 队列里的那一条等空闲检测或补投通道处理，不重复入队。
+  assert.match(fixture.delivered[1].content[0].text, /用户直接给 worker「实现派工」发了一轮消息/)
+  assert.match(fixture.delivered[1].content[0].text, /新一轮产物/)
+  // 第一条没写上已投递标记，仍在待投队列；第二条已投递，不留在队列里。
   const pending = await real.listPending()
   assert.equal(pending.length, 1)
   assert.match(pending[0].text, /第一轮产物/)
 })
 
-test('派工消息被用户回合取走时不回报 leader，也不会被之后的轮次误领', async () => {
+test('用户回合取走派工消息时回报用户原话与该轮产物，不留给下一轮误领', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
-  const dispatcher = makeDispatcher({ ctx: fixture.ctx, store: createNotificationStore({ home }), workers: fixture.workers })
+  const dispatcher = makeDispatcher({ ctx: withSessionController(fixture), store: createNotificationStore({ home }), workers: fixture.workers })
   const parent = createParent('parent-1', fixture.delivered)
   fixture.agents.set('parent-1', parent)
 
@@ -3382,20 +3649,25 @@ test('派工消息被用户回合取走时不回报 leader，也不会被之后�
     signal: new AbortController().signal,
   })
   await fixture.consumePending(record.childId)
-  // 人的这一轮结束：它不是派工轮，不能拿用户的产物回报；记录已经进过上下文，
-  // 也不能留到下一次无关轮次。
-  assert.equal(await fixture.finishTurn(record.childId, { withMessage: false }), false)
+  // 人的这一轮结束：派工消息已经进过上下文，不能留给下一次无关轮次；
+  // 这一轮的结果与用户原话一起回报，leader 才知道自己的续聊和用户的临时任务已经同轮结束。
+  assert.equal(await fixture.finishTurn(record.childId, { withMessage: false }), true)
   assert.equal(dispatcher.inflightCount(), 0)
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.equal(fixture.delivered.length, 1)
+  await waitFor(() => fixture.delivered.length === 2)
+  const merged = fixture.delivered[1].content[0].text
+  assert.match(merged, /用户直接给 worker「实现派工」发了一轮消息，该轮已结束/)
+  assert.match(merged, /用户消息：\n用户插话/)
+  assert.match(merged, /产物摘要：\n人自己聊出来的东西/)
+  assert.doesNotMatch(merged, /任务「实现派工」已结束/)
 
-  // 之后人再聊一轮也不会凭空结算出回报。
-  assert.equal(await fixture.finishTurn(record.childId, { text: '又聊一句' }), false)
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.equal(fixture.delivered.length, 1)
+  // 之后人再聊一轮是新的人工回合，只带这一轮的产物，不重放上一轮内容。
+  assert.equal(await fixture.finishTurn(record.childId, { text: '又聊一句' }), true)
+  await waitFor(() => fixture.delivered.length === 3)
+  assert.match(fixture.delivered[2].content[0].text, /产物摘要：\n又聊一句/)
+  assert.doesNotMatch(fixture.delivered[2].content[0].text, /人自己聊出来的东西/)
 })
 
-test('通知落盘失败时保留在飞记录，重试送出的仍是这一轮的产物', async () => {
+test('通知落盘失败时保留旧摘要，下一轮用户回报仍单独送达', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
   const real = createNotificationStore({ home })
@@ -3412,7 +3684,7 @@ test('通知落盘失败时保留在飞记录，重试送出的仍是这一轮�
   }
   const logs = []
   const dispatcher = makeDispatcher({
-    ctx: fixture.ctx,
+    ctx: withSessionController(fixture),
     store,
     workers: fixture.workers,
     logger: (line) => logs.push(line),
@@ -3436,11 +3708,46 @@ test('通知落盘失败时保留在飞记录，重试送出的仍是这一轮�
   // 冻结下来的摘要，而不是被下一轮覆盖后的内容。
   assert.equal(await finishWorker(dispatcher, fixture, { summary: '第二轮产物' }), true)
   assert.equal(dispatcher.inflightCount(), 0)
-  await waitFor(() => fixture.delivered.length === 1)
+  await waitFor(() => fixture.delivered.length === 2)
   const text = fixture.delivered[0].content[0].text
   assert.match(text, /第一轮产物/)
   assert.doesNotMatch(text, /第二轮产物/)
+  // 第二轮由用户直接发起：旧记录重试之外，这一轮自己的产物也要回报。
+  assert.match(fixture.delivered[1].content[0].text, /用户直接给 worker「实现派工」发了一轮消息/)
+  assert.match(fixture.delivered[1].content[0].text, /第二轮产物/)
+  assert.doesNotMatch(fixture.delivered[1].content[0].text, /第一轮产物/)
   assert.equal((await store.listPending()).length, 0)
+})
+
+test('用户与派工消息同轮被取走且在落成 user/message 前失败，按派工失败结算并带用户原话', async () => {
+  const fixture = createFixture()
+  const home = await makeTempDir('dsh-leader-agent-dispatch-')
+  const dispatcher = makeDispatcher({ ctx: withSessionController(fixture), store: createNotificationStore({ home }), workers: fixture.workers })
+  const parent = createParent('parent-1', fixture.delivered)
+  fixture.agents.set('parent-1', parent)
+  const record = await dispatchAndStart(dispatcher, {
+    parent,
+    initialMessage: '做一件正事',
+    name: '实现派工',
+    signal: new AbortController().signal,
+  })
+  const task = pendingTask(fixture, record.childId)
+  const user = {
+    id: 'user-mixed-turn',
+    role: 'user',
+    content: [{ type: 'text', text: '临时核对发布清单' }],
+    source: { kind: 'user' },
+  }
+  await fixture.startTurnBare(record.childId, [task, user])
+  assert.equal(await fixture.replayTurnEnd(record.childId, { kind: 'blocked' }), true)
+
+  assert.equal(dispatcher.inflightCount(), 0)
+  await waitFor(() => fixture.delivered.length === 1)
+  const text = fixture.delivered[0].content[0].text
+  assert.match(text, /任务消息已被取走/)
+  assert.match(text, /用户消息：\n临时核对发布清单/)
+  assert.match(text, /消息已被取走，不在收件箱里/)
+  assert.doesNotMatch(text, /临时核对发布清单[\s\S]*临时核对发布清单/)
 })
 
 test('每轮结算把回报时刻写进登记表，供巡查与槽位行判断活性', async () => {
@@ -3470,12 +3777,13 @@ test('每轮结算把回报时刻写进登记表，供巡查与槽位行判断�
   const after = await fixture.workers.get(childId)
   assert.equal(typeof after.lastReportAt, 'number')
 
-  // 人自己跟 worker 聊的轮次不经过派工器，不改回报时刻。
+  // 人自己跟 worker 聊的轮次也向 leader 回报，回报时刻随之前移。
   const reportedAt = after.lastReportAt
+  await new Promise((resolve) => setTimeout(resolve, 5))
   const settled = await fixture.finishTurn(childId, { text: '顺手问一句' })
-  assert.equal(settled, false)
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.equal((await fixture.workers.get(childId)).lastReportAt, reportedAt)
+  assert.equal(settled, true)
+  await waitFor(() => fixture.delivered.length === 2)
+  assert.ok((await fixture.workers.get(childId)).lastReportAt > reportedAt)
 })
 
 test('message_worker 成功投递会记录 lastUsedAt', async () => {
@@ -4840,10 +5148,10 @@ test('登记表读不出来时巡查退化为只按本轮起点判定，槽位�
   dispatcher.dispose()
 })
 
-test('用户自己跟 worker 聊的回合不回报 leader，派工消息留到它真正进入的那一轮', async () => {
+test('用户自己跟 worker 聊的回合单独回报，未消费的派工消息留到真正进入的那一轮', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
-  const dispatcher = makeDispatcher({ ctx: fixture.ctx, store: createNotificationStore({ home }), workers: fixture.workers })
+  const dispatcher = makeDispatcher({ ctx: withSessionController(fixture), store: createNotificationStore({ home }), workers: fixture.workers })
   const parent = createParent('parent-1', fixture.delivered)
   fixture.agents.set('parent-1', parent)
 
@@ -4866,28 +5174,34 @@ test('用户自己跟 worker 聊的回合不回报 leader，派工消息留到�
   assert.equal(await fixture.emitSessionEvent(childId, end), true)
   await waitFor(() => fixture.delivered.length === 1)
 
-  // 第二轮：用户自己在下钻会话里发话，这一轮不是派工轮。
+  // 第二轮：用户自己在下钻会话里发话，这一轮不是派工轮，但仍要告诉 leader。
   await fixture.startTurn(childId)
   await fixture.emitSessionEvent(childId, assistant('用户这一轮的结果'))
-  // 用户这一轮还在跑时，leader 又投了一条。它会留在收件箱里等下一轮。
+  // 用户这一轮还在跑时，leader 又投了一条。它留在收件箱里等下一轮，不算这一轮的来源。
   await dispatcher.message({
     parent,
     sessionId: childId,
     message: '接着做',
     signal: new AbortController().signal,
   })
-  assert.equal(await fixture.emitSessionEvent(childId, end), false)
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.equal(fixture.delivered.length, 1)
+  assert.equal(await fixture.emitSessionEvent(childId, end), true)
+  await waitFor(() => fixture.delivered.length === 2)
+  assert.equal(dispatcher.inflightCount(), 1)
+  const userReport = fixture.delivered[1].content[0].text
+  assert.match(userReport, /用户直接给 worker「实现派工」发了一轮消息，该轮已结束/)
+  assert.match(userReport, /用户消息：\n用户插话/)
+  assert.match(userReport, /产物摘要：\n用户这一轮的结果/)
+  assert.doesNotMatch(userReport, /leader 任务的产物/)
 
-  // 第三轮：leader 那条消息被消费，这一轮才该回报，摘要取这一轮的文本。
+  // 第三轮：leader 那条消息被消费，这一轮回报的是派工结果。
   await fixture.startTurn(childId)
   await fixture.emitSessionEvent(childId, assistant('leader 任务的产物'))
   assert.equal(await fixture.emitSessionEvent(childId, end), true)
-  await waitFor(() => fixture.delivered.length === 2)
-  const text = fixture.delivered[1].content[0].text
-  assert.match(text, /leader 任务的产物/)
-  assert.doesNotMatch(text, /用户这一轮/)
+  await waitFor(() => fixture.delivered.length === 3)
+  const text = fixture.delivered[2].content[0].text
+  assert.match(text, /任务「实现派工」已结束/)
+  assert.match(text, /产物摘要：\nleader 任务的产物/)
+  assert.doesNotMatch(text, /用户这一轮的结果/)
 })
 
 test('续聊投递失败时把在飞记录退回去，上一轮不会失去结算', async () => {
@@ -5293,8 +5607,8 @@ test('用户开启的轮次失败时不冒充派工失败', async () => {
   await finishWorker(dispatcher, fixture)
   await waitFor(() => fixture.delivered.length === 1)
 
-  // 人先开一轮，leader 的消息被下一个 step 取进用户这一轮；这一轮失败不能
-  // 按派工失败回报——产物不是 leader 任务的，归属已明确是用户。
+  // 人先开一轮，leader 的消息被下一个 step 取进用户这一轮；这一轮失败按
+  // 用户直接发起的合并回合回报，不能冒充派工任务结束。
   await fixture.startTurn(record.childId)
   await dispatcher.message({
     parent,
@@ -5306,16 +5620,21 @@ test('用户开启的轮次失败时不冒充派工失败', async () => {
   assert.equal(await fixture.finishTurn(record.childId, {
     text: '用户这一轮的半截',
     reason: { kind: 'error', error: { message: '模型不可用' } },
-  }), false)
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.equal(fixture.delivered.length, 1)
+  }), true)
+  await waitFor(() => fixture.delivered.length === 2)
+  const text = fixture.delivered[1].content[0].text
+  assert.match(text, /用户直接给 worker「实现派工」发了一轮消息，该轮已结束/)
+  assert.match(text, /用户消息：\n用户插话/)
+  assert.match(text, /状态：failed/)
+  assert.match(text, /失败原因：模型不可用/)
+  assert.doesNotMatch(text, /任务「实现派工」已结束/)
   assert.equal(dispatcher.inflightCount(), 0)
 })
 
 test('用户 claim 后 preStep 失败不回报派工失败，任务留到之后真正执行', async () => {
   const fixture = createFixture()
   const home = await makeTempDir('dsh-leader-agent-dispatch-')
-  const dispatcher = makeDispatcher({ ctx: fixture.ctx, store: createNotificationStore({ home }), workers: fixture.workers })
+  const dispatcher = makeDispatcher({ ctx: withSessionController(fixture), store: createNotificationStore({ home }), workers: fixture.workers })
   const parent = createParent('parent-1', fixture.delivered)
   fixture.agents.set('parent-1', parent)
 
@@ -5327,7 +5646,7 @@ test('用户 claim 后 preStep 失败不回报派工失败，任务留到之后�
     signal: new AbortController().signal,
   })
   // 用户自己开轮，宿主 claim 了用户消息，但 `preStep` 失败：没有 user/message 可归属。
-  // 这一轮不是派工轮，不能把 leader 的在飞任务报成失败。
+  // 这一轮不是派工轮，只回报用户回合失败，不能把 leader 的在飞任务报成失败。
   await fixture.startTurnBare(record.childId, [{
     id: 'user-claim-1',
     role: 'user',
@@ -5337,16 +5656,20 @@ test('用户 claim 后 preStep 失败不回报派工失败，任务留到之后�
   assert.equal(await fixture.emitSessionEvent(record.childId, {
     type: 'turn/end',
     data: { reason: { kind: 'error', error: { message: '模型不可用' } } },
-  }), false)
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.equal(fixture.delivered.length, 0)
+  }), true)
+  await waitFor(() => fixture.delivered.length === 1)
+  const userReport = fixture.delivered[0].content[0].text
+  assert.match(userReport, /用户直接给 worker「实现派工」发了一轮消息，该轮已结束/)
+  assert.match(userReport, /用户消息：\n用户插话/)
+  assert.match(userReport, /状态：failed/)
+  assert.match(userReport, /失败原因：模型不可用/)
   // 记录不能丢：任务消息还在收件箱里，后面真正执行时仍要回报。
   assert.equal(dispatcher.inflightCount(), 1)
 
   await fixture.startTurn(record.childId)
   await fixture.finishTurn(record.childId, { text: '后来完成' })
-  await waitFor(() => fixture.delivered.length === 1)
-  const text = fixture.delivered[0].content[0].text
+  await waitFor(() => fixture.delivered.length === 2)
+  const text = fixture.delivered[1].content[0].text
   assert.match(text, /任务「实现派工」已结束/)
   assert.match(text, /后来完成/)
   assert.equal(dispatcher.inflightCount(), 0)

@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> **部分已被 [用户直接给 worker 发消息的回合也回报 leader](../bug-fix/2026-12-23-user-turn-reports-to-leader.md) 取代**：用户直接发起的 worker 回合现在也回报并写 `lastReportAt`（同时写 `lastUsedAt`），巡查基线随用户回合的回报后移，名册 LRU 与项目树最近使用排序也随之前移。下文 Decision 首段末句「只认 leader 发起、在飞表里有记录的轮次；人下钻跟 worker 聊的轮次不结算，也不写回报时间」、Alternatives 中「人下钻的轮次也算活性」的取舍与 Testing 的「人直聊的轮次不写」不再成立。巡查仍只扫 `inflight` 中 leader 派出的轮次；60 秒节拍、15 分钟阈值、去重与重启不补仍有效。
+
 ## Problem
 
 leader 看不到 worker「已经连续跑了多久」：完成通知只在 `turn/end` 之后来，在飞记录只说「这一轮还没结束」。worker 卡在一个轮次里反复打转时，leader 收不到任何信号，而默认协议要求它不轮询——死循环是静默的。派工登记表记了 `registeredAt`，但那是「什么时候派出去」，不是「什么时候还活着」。

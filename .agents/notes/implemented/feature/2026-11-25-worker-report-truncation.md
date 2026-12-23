@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> **部分已被 [用户直接给 worker 发消息的回合也回报 leader](../bug-fix/2026-12-23-user-turn-reports-to-leader.md) 取代**：用户直接发起的回报还在产物摘要或失败原因前放「用户消息：」原话块，单块按 1200 码元截断；整条 4000 码元上限、固定头尾优先与其余截断规则仍有效。
+
 ## Problem
 
 本笔记取代 [2026-11-03-read-worker-session](2026-11-03-read-worker-session.md) 里的单条 2000 上限、失败原因 200 与 `turns` 窗口语义；身份判据、只读路径与回合折叠形状仍沿用它。
