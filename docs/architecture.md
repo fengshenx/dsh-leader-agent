@@ -125,10 +125,12 @@ dsh 的客户端没有「第三方并列区块」这类扩展点，本 bundle �
 | 来源 | 注入对象 | 生效时机 |
 |---|---|---|
 | `.agents/skills/leader-mode/` | 模型可发现并加载的协议层 | 模型调用 `skill` 工具时 |
-| `.agents/skills/init-leader-agent/` | 项目初始化方法（`AGENTS.md` + `LEADER.md` + `SLOTS.md`） | 模型调用 `skill` 工具时 |
+| `.agents/skills/init-leader-agent/` | 项目初始化方法（`AGENTS.md` + `LEADER.md` + `SLOTS.md`；`worklogs/`、`worktrees/` 约定） | 模型调用 `skill` 工具时 |
 | `LEADER.md` | 该项目的 leader 会话 | 每轮请求求值，读文件内容变化才追加 |
 | `SLOTS.md` | 卡片 `slots` 字段绑定的会话 | 每轮请求求值，读文件内容变化才追加 |
 | 卡片事实 | 卡片 `slots` 字段绑定的会话 | 每轮请求求值，卡片内容变化才追加 |
+
+`init-leader-agent` 是纯 skill：目录与文件由模型按说明创建，运行时没有额外的目录管理或清理代码。
 
 这三类注入都走运行时上下文（`systemPrompt.context`）：宿主在每次模型请求前求值 provider，只有渲染文本与上一份快照不同时才作为一条 user 消息追加。因此正文没变的轮次不重复注入，改动在下一个模型请求生效，不需要 watcher。
 

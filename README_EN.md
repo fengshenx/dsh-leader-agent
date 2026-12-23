@@ -82,11 +82,11 @@ On Windows / Linux use the matching `runtime/cli/bin/dsh` inside the install dir
 
 1. **Add a project**: open **Projects** in the left rail → **Add project** → pick a folder. The project is created and bound to a Leader; the project row is the entry point.
 2. **Let the Leader explain itself**: a new Leader session shows a guide card above the composer. Click **How do I use this**, or just ask "how should I set this project up?".
-3. **Follow its lead**: it reads the current folder and `AGENTS.md`, writes `LEADER.md` / `SLOTS.md` with the `init-leader-agent` skill when needed, then walks you through cards and dispatch.
+3. **Follow its lead**: it reads the current folder and `AGENTS.md`; when needed, the `init-leader-agent` skill writes `AGENTS.md`, `LEADER.md` and `SLOTS.md`, adds `worklogs/` and `worktrees/`, then walks you through cards and dispatch.
 4. **State a goal**: "land these ten workstreams this week". It opens the cards, dispatches workers, watches them finish and tells you which cards are ready for review.
 5. **Customize**: `LEADER.md` holds the Leader prompt and orchestration rules, `SLOTS.md` the per-role worker prompts. Edit the files and the next request picks them up — no session rebuild.
 
-One worktree per task is this repository's convention, not a requirement of the bundle. A worktree also needs its own instance and data root; see [Development](docs/development.md) and [project ownership](docs/architecture.md#项目与会话归属).
+`init-leader-agent` writes the one-worktree-per-task convention into the project: task directories live under `worktrees/<task-id>/` and text records at `worklogs/<task-id>.md`. The bundle runtime does not enforce creation or cleanup; this repository's own tooling still uses `.worktrees/`. A worktree also needs its own instance and data root; see [Development](docs/development.md) and [project ownership](docs/architecture.md#项目与会话归属).
 
 ## How it runs
 
@@ -145,7 +145,7 @@ You can redirect it but **not stop it**: the host's subagent tools do not apply 
 <details>
 <summary><b>Does it touch my repository, sessions or host?</b></summary>
 
-When worktrees are used, the executor creates them inside the project folder according to the project's convention; the bundle itself does not create worktrees. It neither modifies the host repository nor imports host internals. Cards, projects and slots live in their own store under `~/.dsh/dsh-leader-agent/`; no new session event types are added. The client bundle is coupled to the host version — read [Known limitations](docs/limitations.md) before upgrading dsh.
+When worktrees are used, the executor creates them inside the project folder according to the project's convention; the default written by `init-leader-agent` is `worktrees/<task-id>/` with `worklogs/<task-id>.md`. The bundle runtime itself does not create or clean up worktrees. It neither modifies the host repository nor imports host internals. Cards, projects and slots live in their own store under `~/.dsh/dsh-leader-agent/`; no new session event types are added. The client bundle is coupled to the host version — read [Known limitations](docs/limitations.md) before upgrading dsh.
 
 </details>
 
