@@ -238,7 +238,7 @@ test('worklogs 只由 leader 维护，并记录申请、审批、失败重试与
   }
 })
 
-test('worktree 清理按授权顺序执行，合并获批不代替清理授权', async () => {
+test('worktree 清理按授权顺序执行，完成后标 done 只是工作流规则', async () => {
   const [skill, leader, conventions, guide, note] = await Promise.all([
     readInitFile('SKILL.md'),
     readInitFile('references/LEADER.md'),
@@ -247,15 +247,17 @@ test('worktree 清理按授权顺序执行，合并获批不代替清理授权',
     readWorklogNote(),
   ])
   const docs = [['SKILL', skill], ['LEADER', leader], ['conventions', conventions], ['getting-started', guide], ['Agent Note', note]]
-  const cardGate = /研发卡[^\n]{0,40}merge 与 cleanup 两项回填 completed[^\n]{0,20}(?:才可标 done|才可把研发卡标 done)/
+  const workflowDone = /流程上先按约定完成清理并写入 worklog，再[^\n]{0,80}标任务完成；这只是工作流规则，不是运行时强制。/
   for (const [label, text] of docs) {
     assertCleanupSequence(text, label)
-    assert.match(text, cardGate, `${label} 应写明研发卡的 completed 回填门禁`)
+    assert.match(text, workflowDone, `${label} 应写明清理后标 done 的工作流顺序，并说明不是运行时强制`)
+    assert.doesNotMatch(text, /研发卡|回填 completed|merge 与 cleanup|才可标 done/, `${label} 不应承诺研发卡字段或运行时门禁`)
   }
   const step = findLine(guide, /^6\. \*\*收尾\*\*/, '上手指南第 6 步')
   assertCleanupOrder(step, '上手指南第 6 步')
   assert.match(step, /合并获批不等于清理获批/, '上手指南第 6 步应区分合并与清理授权')
-  assert.match(step, cardGate, '上手指南第 6 步应写明研发卡的 completed 回填门禁')
+  assert.match(step, workflowDone, '上手指南第 6 步应把 update_card 放在清理和 worklog 之后，并说明只是工作流规则')
+  assert.match(step, /update_card\(\{ id, status: 'done' \}\)/, '上手指南第 6 步应保留 update_card 调用')
 })
 
 test('dev 与 review 的目录边界允许只读参考与工具缓存', async () => {

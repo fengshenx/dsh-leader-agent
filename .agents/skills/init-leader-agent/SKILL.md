@@ -73,7 +73,7 @@ dsh 读取 `AGENTS.md` 作为系统提示段落，写入后立即对模型生效
 - **开发与审核**：dev 开工先确认当前目录、`git rev-parse --show-toplevel` 与 `git branch --show-current` 的结果和简报一致，任一不符立即停报。任务源码改动、生成物与提交只落在自己的 worktree；可只读项目根已有文档或记录作参考，不得改动项目根主 checkout、他人的 worktree 或分支，也不得写 `worklogs/`。工具自动维护的临时目录与用户级缓存不属于任务产物，不作为越界改动。review 只读核验，不修代码、不提交；需要执行会写盘的验证时，只在 leader 给的隔离目录进行。审核阻断先返工，未通过不进入合并。
 - **合并**：开发、审核均完成并按项目授权流程取得合并授权后，leader 执行合并，在 worklog 记录合并申请与审批、合并提交和合并后验证。合并获批不等于清理获批。
 - **清理**：开发、审核、合并均完成并取得合并授权后，另行取得清理授权（dsh-leader-agent 用看板的清理动作），再由 leader 移除 worktree、删除任务分支，例如先 `git worktree remove worktrees/<任务标识>` 再 `git branch -d <分支>`；最后把清理申请与审批来源、实际移除与删除结果（成功或失败）、残留和后续动作写入 worklog，清理至此完成。未取得清理授权或清理未完成时，保留 worktree 与分支并记录原因；不得因磁盘压力、卡标 done 或开始新任务提前删除。
-- **清理后**：worklog（`worklogs/<任务标识>.md`）继续保留；部分失败按实际记录未删对象与后续动作。dsh-leader-agent 的研发卡须在 merge 与 cleanup 两项回填 completed 后，才可标 done。
+- **清理后**：worklog（`worklogs/<任务标识>.md`）继续保留；部分失败按实际记录未删对象与后续动作。流程上先按约定完成清理并写入 worklog，再标任务完成；这只是工作流规则，不是运行时强制。
 
 ## 边界
 
