@@ -68,17 +68,18 @@ dsh 读取 `AGENTS.md` 作为系统提示段落，写入后立即对模型生效
 
 ## 六、任务过程与清理
 
-- **开工**：leader 在项目根编排。确定任务标识后，先建 `worklogs/<任务标识>.md`（从 `references/worklog.md` 起稿），写清任务与验收、基线、分支及绝对路径；再建 `worktrees/<任务标识>/` 与任务分支。简报同时给绝对 worktree 路径、绝对 worklog 路径、分支与基线。
-- **记录**：`worklogs/` 只由 leader 写入，阶段完成即更新并保留历次审核轮次、阻断与返工。worker 与 reviewer 不写 worklog，在回报中交齐可入账事实：改动摘要、提交、验证命令与读数、审查结论、阻断项、清理证据。
-- **开发与审核**：dev 只在自己的 worktree 内读写、构建与提交。review 只读核验，不修代码；需要执行会写盘的验证时在隔离目录进行。审核阻断先返工，未通过不进入合并。
-- **合并与清理**：按项目授权流程取得所需授权（dsh-leader-agent 用看板的合并与清理动作）。只有开发、审核、合并、清理全部完成且授权齐备，才移除该 worktree 并删除对应分支，例如 `git worktree remove worktrees/<任务标识>` 后 `git branch -d <分支>`；合并获批不等于清理获批。
-- **未完成、未合并或被阻塞**：保留 worktree 与分支，在 worklog 记录当前状态、阻断项与下一步。不得因磁盘压力、卡标 done 或开始新任务而提前删除。
-- **清理完成后**：`worklogs/<任务标识>.md` 继续保留，补齐清理授权、实际移除结果、分支删除结果与残留。部分失败按实际写，保留未删对象与后续动作。
+- **开工**：leader 在项目根编排。确定任务标识后，先建 `worktrees/<任务标识>/` 的 git worktree 与任务分支，从该 worktree 的 git 读取实际基线（分支与 commit）；再用实际值创建 `worklogs/<任务标识>.md`（从 `references/worklog.md` 起稿），写清任务与验收、基线、分支及绝对路径。简报同时给绝对 worktree 路径、绝对 worklog 路径、分支与基线。
+- **记录**：`worklogs/` 只由 leader 写入，阶段完成即更新并保留历次审核轮次、阻断与返工。合并与清理分别记录申请、审批（批准或拒绝、来源/时间或记录标识）、被拒与失败重试、结果（成功或失败）、残留与后续动作；只收文字，不贴大段原始日志。worker 与 reviewer 不写 worklog，在回报中交齐可入账事实：改动摘要、提交、验证命令与读数、审查结论、阻断项、清理证据。
+- **开发与审核**：dev 开工先确认当前目录、`git rev-parse --show-toplevel` 与 `git branch --show-current` 的结果和简报一致，任一不符立即停报。任务源码改动、生成物与提交只落在自己的 worktree；可只读项目根已有文档或记录作参考，不得改动项目根主 checkout、他人的 worktree 或分支，也不得写 `worklogs/`。工具自动维护的临时目录与用户级缓存不属于任务产物，不作为越界改动。review 只读核验，不修代码、不提交；需要执行会写盘的验证时，只在 leader 给的隔离目录进行。审核阻断先返工，未通过不进入合并。
+- **合并**：开发、审核均完成并按项目授权流程取得合并授权后，leader 执行合并，在 worklog 记录合并申请与审批、合并提交和合并后验证。合并获批不等于清理获批。
+- **清理**：开发、审核、合并均完成并取得合并授权后，另行取得清理授权（dsh-leader-agent 用看板的清理动作），再由 leader 移除 worktree、删除任务分支，例如先 `git worktree remove worktrees/<任务标识>` 再 `git branch -d <分支>`；最后把清理申请与审批来源、实际移除与删除结果（成功或失败）、残留和后续动作写入 worklog，清理至此完成。未取得清理授权或清理未完成时，保留 worktree 与分支并记录原因；不得因磁盘压力、卡标 done 或开始新任务提前删除。
+- **清理后**：worklog（`worklogs/<任务标识>.md`）继续保留；部分失败按实际记录未删对象与后续动作。dsh-leader-agent 的研发卡须在 merge 与 cleanup 两项回填 completed 后，才可标 done。
 
 ## 边界
 
 - 幂等：可以重复执行；`AGENTS.md` 只动受管区块，另外两份文件先读后改；`worklogs/` 与 `worktrees/` 只补建缺失目录，不动已有内容。
-- 初始化不创建任务 worktree、不删分支、不清理任何 worktree；清理只在四步完成并获授权后按第六节执行。
+- leader 在项目根主 checkout 编排、写 worklog，并按授权执行合并与清理；这些是明确的目录边界例外。
+- 初始化不创建任务 worktree、不删分支、不清理任何 worktree；清理在开发、审核、合并均完成且另行取得清理授权后，按第六节执行。
 - **不编造项目事实**：空目录写骨架并提问，不虚构目标、命令与约束。
 - 不覆盖用户已写内容；已有内容与骨架冲突时按用户的写，把差异说明白。
 - 三份文件都是活文档：项目变化后回来更新，不指望一次写全。
@@ -89,4 +90,4 @@ dsh 读取 `AGENTS.md` 作为系统提示段落，写入后立即对模型生效
 - [references/conventions.md](references/conventions.md) —— 写进 `AGENTS.md` 的约定正文。
 - [references/LEADER.md](references/LEADER.md) —— `LEADER.md` 骨架。
 - [references/SLOTS.md](references/SLOTS.md) —— `SLOTS.md` 骨架。
-- [references/worklog.md](references/worklog.md) —— 每任务文字工作记录骨架，复制为 `worklogs/<任务标识>.md` 后由 leader 填写。
+- [references/worklog.md](references/worklog.md) —— 每任务文字工作记录骨架，含申请、审批、拒绝与失败重试、结果和残留；复制为 `worklogs/<任务标识>.md` 后由 leader 填写。

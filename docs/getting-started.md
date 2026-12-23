@@ -97,12 +97,12 @@ slots:
 
 ### 工作目录：`worktrees/` 与 `worklogs/`
 
-初始化只建空目录，任务开工时 Leader 才建 `worktrees/<任务标识>/` 的 git worktree 与任务分支，并在简报里写清绝对 worktree、worklog 路径、分支与基线。
+初始化只建空目录。任务开工时 Leader 先建 `worktrees/<任务标识>/` 的 git worktree 与任务分支，从 git 读取实际基线（分支与 commit），再创建 `worklogs/<任务标识>.md` 起稿；简报里写清绝对 worktree、worklog 路径、分支与基线。
 
-- `worktrees/<任务标识>/` 是 dev 唯一可读写、构建与提交的目录。开工先确认当前目录、git toplevel 与分支和简报一致，异常立即停报；不碰项目根主 checkout、别人的 worktree 或分支。review 只读核验，不修代码、不提交；需要写盘验证时在 Leader 给的隔离目录进行。
-- `worklogs/<任务标识>.md` 只由 Leader 维护，每任务一份纯文字，按[工作记录模板](../.agents/skills/init-leader-agent/references/worklog.md)记录任务与验收、分支与提交、改动摘要、验证命令与读数、每轮审核结论与阻断项、合并授权与合并提交、清理授权与结果。worker 与 reviewer 不写 worklog，只在回报中交齐可入账事实。
+- `worktrees/<任务标识>/` 是 dev 的任务工作区。开工先确认当前目录、`git rev-parse --show-toplevel` 与 `git branch --show-current` 的结果和简报一致，任一不符立即停报。任务源码改动、生成物与提交只落在自己的 worktree；可只读项目根已有文档或记录作参考，不得改动项目根主 checkout、他人的 worktree 或分支，也不得写 `worklogs/`。工具自动维护的临时目录与用户级缓存不属于任务产物，不作为越界改动。review 只读核验，不修代码、不提交；需要写盘验证时只在 Leader 给的隔离目录进行。Leader 在项目根编排、记录，并按授权执行合并与清理，这些是目录边界的明确例外。
+- `worklogs/<任务标识>.md` 只由 Leader 维护，每任务一份纯文字，按[工作记录模板](../.agents/skills/init-leader-agent/references/worklog.md)记录任务与验收、分支与提交、改动摘要、验证命令与读数、每轮审核结论与阻断项。合并与清理分别记录申请、审批（批准或拒绝、来源/时间或记录标识）、被拒与失败重试、结果（成功或失败）、残留与后续动作。worker 与 reviewer 不写 worklog，只在回报中交齐可入账事实。
 - 文字记录不存截图、二进制、压缩包、构建产物、依赖、源码或 worktree 副本，也不贴大段原始日志。
-- 只有开发、审核、合并、清理都完成且所需授权齐备（在 dsh-leader-agent 里走看板的合并、清理动作批准），才移除 worktree 并删除对应分支。未完成、未合并或阻塞的任务保留两者并记录原因；卡标 done 或磁盘压力不是提前清理的依据。清理后 worklog 继续保留。
+- 开发、审核、合并均完成并取得合并授权后，另行取得清理授权（在 dsh-leader-agent 里走看板的清理动作；合并获批不等于清理获批），再由 Leader 移除 worktree、删除任务分支，并把清理授权来源、实际移除与删除结果、残留和后续动作写入 worklog，清理至此完成。未取得清理授权或清理未完成时保留 worktree 与分支并记录原因；卡标 done 或磁盘压力不是提前清理的依据，清理后 worklog 继续保留。dsh-leader-agent 的研发卡须在 merge 与 cleanup 两项回填 completed 后，才可标 done。
 
 ## 四、一张卡：从创建到下钻
 
@@ -113,7 +113,7 @@ slots:
 3. **投第一条消息才开工**：Leader 调 `message_worker({ sessionId, message: '<自包含简报>' })`。worker 在自己的 worktree 里跑，卡面 `dev` chip 亮起信号灯。
 4. **完成自动回报**：那一轮结束，Leader 收到一条 worker 发言气泡（产物摘要或失败原因），不需要轮询，worker 也不用调工具交作业。
 5. **下钻**：点卡面打开详情，链接可改、页脚可删卡；点 `dev` chip 直接进 worker 会话，像普通会话一样看过程、接着说。
-6. **收尾**：开发、审核、合并、清理都完成且授权齐备后，Leader 移除 worktree、删除任务分支，并调 `update_card({ id, status: 'done' })`；worklog 保留，槽位自动释放，worker 能接下一张卡。
+6. **收尾**：开发、审核、合并均完成并取得合并授权后，Leader 另行取得清理授权（合并获批不等于清理获批），再移除 worktree、删除任务分支并把结果写入 worklog，清理至此完成；worklog 继续保留。dsh-leader-agent 的研发卡须在 merge 与 cleanup 两项回填 completed 后，才可标 done（调用 `update_card({ id, status: 'done' })`）；槽位自动释放，worker 能接下一张卡。
 
 规则提示：
 

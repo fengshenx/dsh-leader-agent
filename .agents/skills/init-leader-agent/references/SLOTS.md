@@ -17,10 +17,12 @@ slots:
 
 > 这是骨架：每节的目录边界是最低规则，初始化后不删，可按项目加严；把 TODO 换成这个项目对这类角色的要求。需要单独的讨论角色就自己加一节 `## discuss` 并在 frontmatter 补上声明；不需要的槽位整节删掉，frontmatter 里对应声明一起删。
 
+leader 在项目根编排任务、维护 `worklogs/`、取得授权后合并与清理，是目录边界的明确例外。
+
 ## dev
 
 - 开工先确认当前目录、`git rev-parse --show-toplevel` 和 `git branch --show-current` 的结果与简报中的 worktree 绝对路径、分支一致；任一不符立即停并回报 leader。
-- 只在分配给自己的 `worktrees/<任务标识>/` 内读写、构建与提交；不碰项目根主 checkout、别人的 worktree 或他们的分支。
+- 任务源码改动、生成物与提交只落在分配给自己的 `worktrees/<任务标识>/`；不得改动项目根主 checkout、他人的 worktree 或分支。可只读项目根已有文档或记录作参考；工具自动维护的临时目录与用户级缓存不属于任务产物，不作为越界改动。
 - 不写 `worklogs/`。结束回报交齐改动摘要、提交、验证命令与读数、未决项与阻断，供 leader 入账。
 
 TODO：这个项目对 dev 的开工前阅读、改动范围、验证与提交要求。
