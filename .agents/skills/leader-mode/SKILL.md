@@ -6,7 +6,7 @@ whenToUse: 一个会话需要同时管理多个执行者、跨阶段推进并对
 
 # leader 入口
 
-按「需求讨论 → 设计 → 实现并交付 → 审查 → 用户决定合入」接续当前任务。leader 负责目标、架构、依赖与验收判断；功能代码交执行者。局部问题直接回答，不启动完整流水线。
+按「需求讨论 → 设计 → 实现并交付 → 审查 → 用户决定合入」接续当前任务。leader 负责目标、架构、依赖与验收判断；功能代码交执行者。只读问题直接回答，不启动完整流水线；需要改动的项目开发任务（新增或修改功能、修 bug、重构、补测试、改文档或配置等）直接派工，不需要用户说出 worker、派工或建卡：`create_card`（写清 `kind` 与 `spec`）→ `spawn_worker`（带 `cardId` 与 `slot`）→ `message_worker`（自包含简报）。只有纯问答、只读解释、方案讨论或用户明确说先别派工，才直接回答、不派工。
 
 ## 启用
 
@@ -38,7 +38,7 @@ whenToUse: 一个会话需要同时管理多个执行者、跨阶段推进并对
 
 卡片标 `done` 或归档会**自动释放槽位上的执行者**：绑定被清掉，worker 不再收到该卡的角色与卡片事实，也因此可以接新任务（挂着 `active` 卡的 worker 投递别的活会被拒绝，只能同卡续跑）。重新打开卡片不会恢复绑定，要重新指派。
 
-项目的 leader 会话还会自动注入项目目录的 `LEADER.md`（leader 手册）：它按身份生效，不需要绑定，承载这个项目特有的指挥方法、派工要求与验收口径。两者都是每轮重读的增量文本，缺失时不注入；手册与通用协议冲突时以项目手册为准，因为它描述的是这个项目的实际约束。
+项目的 leader 会话还会自动注入项目目录的 `LEADER.md`（leader 手册）：它按身份生效，不需要绑定，承载这个项目特有的指挥方法、派工要求与验收口径。`LEADER.md` 与槽位正文都是每轮重读的增量文本，手册缺失时不注入正文；派工触发规则由运行时上下文固定注入，不依赖 `LEADER.md`。手册与通用协议冲突时以项目手册为准，因为它描述的是这个项目的实际约束。
 
 worker 的工作目录强制是项目目录：leader 不能指定 worker 的 cwd，宿主要按项目解析。
 
@@ -84,7 +84,7 @@ worker 的工作目录强制是项目目录：leader 不能指定 worker 的 cwd
 
 ## 派工与接收
 
-派工用 `spawn_worker`：它建一个常驻 worker 会话并立即返回会话 id，worker 那一轮结束时自动唤醒你并附完成通知与产物摘要（它不需要、也没有「报告完成」这类工具），同一轮可连派多个工。不确定可用 route 时先用 `list_worker_models` 查（不传参列 provider，给 provider 列模型，再给 model 看 effort）。需要不同模型时同一次调用带 `model`（`provider/model`，只写模型 id 时用 leader 的 provider）与可选的 `effort`；省略时按绑定槽位在 `SLOTS.md` 的默认模型回落，再回落 leader 当前模型。回执会写明最终模型与来源，不要凭猜测在消息里向 worker 转述模型。worker 失败通知会带模型与原因；任务消息落成前的失败会标明归属不确定，先 `read_worker_session` 再决定重投或换模型。worker 是普通会话——人能在项目树里打开它直接聊，用户直接发消息的那一轮结束后也会回报你（标题标明用户直接发消息，正文带用户原话与产物或失败原因；若同时取走了你的在飞消息，只发一条合并回报并结算该记录）。**worker 的交互入口只有三个**：`spawn_worker`（派工）、`message_worker`（续聊、改名与换模型：`sessionId` + `message` 必填，可选 `rename`、`model`、`effort`；换卡/换槽位复用且没显式给模型时会按新槽位默认切换）、`read_worker_session`（回看它的会话回合：任务、正文、调过哪些工具、哪一步失败与原因；`turns`/`offset` 翻页；只读、不唤醒 worker——排查「为什么慢/为什么错」先用它，不要为此让 worker 再跑一轮）。另有只读的 `list_workers`：列本项目 worker 的会话 id、模型 / effort、在跑/冷、最后活跃、标签与挂卡，支持 `tag`/`tagPrefix`/`sessionId` 与 `cursor` 翻页；只用于盘点，不是交互入口。另有 `update_worker`：改显示名/增删手写标签，leader-only、不唤醒 worker；`card#` 由关卡自动写。宿主的 `list_agents` / `send_message` / `interrupt_agent` / `wait_agent` 认的是宿主 subagent 体系，看不到也投不到我们的 worker（这四件已从你的工具面摘掉；`wait_agent` 只会阻塞空等，worker 跑完会自己唤醒你）。worker 跑偏时用 `message_worker` 把纠偏指令 steer 进它当前轮次（正在跑就插进下一步，不是另起一轮）；没有中止手段，真卡死才请人去那个会话里处理。卡片用 `create_card`、`update_card`、`list_cards`，建卡与改卡可带 `kind` 给卡面分类（同一项目用同一套短标签，空串清除），改卡带 `expectedRevision` 做乐观并发——这个版本号从 `list_cards` 的列表里读（每行都带 `revision`），要读某张卡的规格与链接全文就传 `cardId` 单卡查询。完整对应见 [leader 动作与工具](playbooks/program.md#leader-动作与工具)。
+用户提出项目开发任务即按触发规则进入派工流程：先 `create_card` 建卡（写清 `kind` 与 `spec`），再 `spawn_worker` 绑卡与槽位（`cardId` + `slot`），最后 `message_worker` 投递自包含简报；不需要用户说出 worker、派工或建卡。纯问答、只读解释、方案讨论或用户明确说先别派工才不派。派工用 `spawn_worker`：它建一个常驻 worker 会话并立即返回会话 id，worker 那一轮结束时自动唤醒你并附完成通知与产物摘要（它不需要、也没有「报告完成」这类工具），同一轮可连派多个工。不确定可用 route 时先用 `list_worker_models` 查（不传参列 provider，给 provider 列模型，再给 model 看 effort）。需要不同模型时同一次调用带 `model`（`provider/model`，只写模型 id 时用 leader 的 provider）与可选的 `effort`；省略时按绑定槽位在 `SLOTS.md` 的默认模型回落，再回落 leader 当前模型。回执会写明最终模型与来源，不要凭猜测在消息里向 worker 转述模型。worker 失败通知会带模型与原因；任务消息落成前的失败会标明归属不确定，先 `read_worker_session` 再决定重投或换模型。worker 是普通会话——人能在项目树里打开它直接聊，用户直接发消息的那一轮结束后也会回报你（标题标明用户直接发消息，正文带用户原话与产物或失败原因；若同时取走了你的在飞消息，只发一条合并回报并结算该记录）。**worker 的交互入口只有三个**：`spawn_worker`（派工）、`message_worker`（续聊、改名与换模型：`sessionId` + `message` 必填，可选 `rename`、`model`、`effort`；换卡/换槽位复用且没显式给模型时会按新槽位默认切换）、`read_worker_session`（回看它的会话回合：任务、正文、调过哪些工具、哪一步失败与原因；`turns`/`offset` 翻页；只读、不唤醒 worker——排查「为什么慢/为什么错」先用它，不要为此让 worker 再跑一轮）。另有只读的 `list_workers`：列本项目 worker 的会话 id、模型 / effort、在跑/冷、最后活跃、标签与挂卡，支持 `tag`/`tagPrefix`/`sessionId` 与 `cursor` 翻页；只用于盘点，不是交互入口。另有 `update_worker`：改显示名/增删手写标签，leader-only、不唤醒 worker；`card#` 由关卡自动写。宿主的 `list_agents` / `send_message` / `interrupt_agent` / `wait_agent` 认的是宿主 subagent 体系，看不到也投不到我们的 worker（这四件已从你的工具面摘掉；`wait_agent` 只会阻塞空等，worker 跑完会自己唤醒你）。worker 跑偏时用 `message_worker` 把纠偏指令 steer 进它当前轮次（正在跑就插进下一步，不是另起一轮）；没有中止手段，真卡死才请人去那个会话里处理。卡片用 `create_card`、`update_card`、`list_cards`，建卡与改卡可带 `kind` 给卡面分类（同一项目用同一套短标签，空串清除），改卡带 `expectedRevision` 做乐观并发——这个版本号从 `list_cards` 的列表里读（每行都带 `revision`），要读某张卡的规格与链接全文就传 `cardId` 单卡查询。完整对应见 [leader 动作与工具](playbooks/program.md#leader-动作与工具)。
 
 派工确保原简报、后续指令、实际产物与版本均可沿指针完整恢复，不依赖「done」摘要继承变更。按 [leader 传话纪律](playbooks/program.md#输出与传话纪律)保留边界与验收，已落盘正文不抄入派单。按宿主与任务权限使用 worker；现有 owner 与 worktree 状态能可信恢复时续跑，新上下文更合适时新派，不能丢原约束。停止/恢复遵守用户指令与宿主契约；能力不可用明确 limitation，不声称多模型独立评估。
 

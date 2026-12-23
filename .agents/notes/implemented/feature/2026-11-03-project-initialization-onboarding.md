@@ -8,6 +8,8 @@ Status: implemented
 
 ## Decision
 
+> **部分已被 [leader 收到项目开发任务即自动派工](2026-12-23-leader-auto-dispatch-trigger.md) 取代**：固定派工触发规则现在无论有无 `LEADER.md` 都注入；初始化提示仍只在手册缺失或只有空白时注入，示例建卡派工与「已有手册不注入提示、引导语保持通用」的决策仍然成立。
+
 - **用户消息只发一句触发语**（点「了解怎么用」发出的那句），作答要求（先解释怎么工作、再问是否初始化两份手册、确认前不写文件）走运行时上下文：`renderInitializationHint` 在 `LEADER.md` 缺失时取代手册正文，并限定触发面——用户直接派活时不打断、问过没答不重复追问。
 - **示例建卡派工只放进初始化提示，引导语保持通用**：`guide.intro.prompt` 只发「先讲讲怎么用」并带「不读 / 不改 / 不建」守卫；项目还没有手册（`LEADER.md` 与旧名 `COORDINATOR.md` 都没有正文）时，`renderInitializationHint` 才注入建卡规格、`list_cards({ "status": "all", "limit": 100 })` 查重、`spawn_worker` 绑 `cardId` + `slot`、`message_worker` 投递与回报后收工。已有手册的项目里初始化提示不注入，引导点击只讲用法，不会真建卡 / 起 worker / 花 token；示例派工因此只发生在已确认「没初始化」的路径。卡片与派工仍由 leader 用 `create_card` / `spawn_worker` / `message_worker` 完成——浏览器不新增写卡通道，卡片的 `createdBy` 与会话记录因此一致。
 - **选注入而不是把长文本塞进消息**：用户消息是对话的一部分，几百字的「你是这个项目的 leader」以用户口吻出现像自言自语；注入项每轮求值、文本变化才追加一份新快照，手册建好后提示自动消失，不需要额外的「已提示过」状态。文件读失败（EISDIR、EACCES）仍返回空串——那不是「没初始化」，提示用户去建一个已经存在的文件只会误导。
@@ -49,4 +51,4 @@ Status: implemented
 
 ## Testing
 
-`tests/leader-context.test.js`（解析 `list_cards` 参数并跑 `parseListQuery` / `selectCards`，验证 `done` / `archived` 示例卡能被看见；有 `LEADER.md` 时提示与 8 语言引导语都不再点名建卡派工；不自动关卡的正负断言）、`tests/guide-card-logic.test.js`（8 语言等价：通用触发语 + 不读 / 不改 / 不建，且不承诺自动关卡）与 `tests/slots.test.js`；e2e 的 guide-card 场景还断言初始化提示确实进了模型请求——锚在提示正文独有句上（示例卡规格「不读取、不修改、不创建任何文件」、worker 名 `hello-world`、`"status": "all"` / `"limit": 100`、查重跳过、投递回报、「你想结束任务、关卡的话跟我说」，并负向断言不含旧的自动 `done` / `archived` 必做句）。**不要拿工具名做锚**：请求体含 tools Schema，`create_card` 出现 8 次，删掉整段提示也照样绿；`Hello World` 现在只在提示正文里，不再来自用户消息。双向：把「空白/缺失」判定改回只说「还没有」→ 仅空白用例红；让空的新版遮蔽旧名 → 回落用例红；把 `status: "all"` 改回缺省 `active` → 查重用例红；删掉示例卡或派工那一步 → 提示用例红；把「不要自动关卡」改回「标 `done`」→ e2e 的自动关卡断言红。还原后全绿。
+`tests/leader-context.test.js`（解析 `list_cards` 参数并跑 `parseListQuery` / `selectCards`，验证 `done` / `archived` 示例卡能被看见；有 `LEADER.md` 时不再注入初始化提示，8 语言引导语保持通用、不点名建卡派工；不自动关卡的正负断言）、`tests/guide-card-logic.test.js`（8 语言等价：通用触发语 + 不读 / 不改 / 不建，且不承诺自动关卡）与 `tests/slots.test.js`；e2e 的 guide-card 场景还断言初始化提示确实进了模型请求——锚在提示正文独有句上（示例卡规格「不读取、不修改、不创建任何文件」、worker 名 `hello-world`、`"status": "all"` / `"limit": 100`、查重跳过、投递回报、「你想结束任务、关卡的话跟我说」，并负向断言不含旧的自动 `done` / `archived` 必做句）。**不要拿工具名做锚**：请求体含 tools Schema，`create_card` 出现 8 次，删掉整段提示也照样绿；`Hello World` 现在只在提示正文里，不再来自用户消息。双向：把「空白/缺失」判定改回只说「还没有」→ 仅空白用例红；让空的新版遮蔽旧名 → 回落用例红；把 `status: "all"` 改回缺省 `active` → 查重用例红；删掉示例卡或派工那一步 → 提示用例红；把「不要自动关卡」改回「标 `done`」→ e2e 的自动关卡断言红。还原后全绿。

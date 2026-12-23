@@ -55,6 +55,26 @@ async function createProject(content) {
   }
 }
 
+/**
+ * 断言文本包含固定注入的派工触发规则，并校验三步动作链的顺序。
+ *
+ * @param {string} text - leader 上下文文本
+ * @returns {void}
+ */
+function assertDispatchTriggerRules(text) {
+  assert.ok(text.startsWith('## 派工触发规则'), '派工触发规则应固定排在 leader 上下文最前')
+  const section = text.match(/## 派工触发规则\n[\s\S]*?(?=\n\n## |$)/)
+  assert.ok(section !== null, '应包含固定注入的派工触发规则段落')
+  const rules = section[0]
+  assert.match(rules, /用户提出项目开发任务（新增或修改功能、修 bug、重构、补测试、改文档或配置等）即触发派工，不需要用户说出「worker」「派工」「建卡」/)
+  assert.match(rules, /`create_card`（写清 `kind` 与 `spec`）/)
+  assert.match(rules, /`spawn_worker`（带 `cardId` 与 `slot`）/)
+  assert.match(rules, /`message_worker`（投递自包含简报）/)
+  assert.ok(rules.indexOf('`create_card`') < rules.indexOf('`spawn_worker`'))
+  assert.ok(rules.indexOf('`spawn_worker`') < rules.indexOf('`message_worker`'))
+  assert.match(rules, /只有纯问答、只读解释、方案讨论或用户明确说先别派工，才直接回答、不派工/)
+}
+
 test('注册为运行时上下文，排在角色槽位之前', () => {
   const { ctx, holder } = createFakeCtx()
   applyLeaderContext({ ctx, resolveDirectory: () => undefined })
@@ -82,6 +102,19 @@ test('不是 leader（取不到项目目录）时不注入', async () => {
   }
 })
 
+test('不是 leader 时，项目没有 LEADER.md 也不注入派工触发规则', async () => {
+  const project = await createProject(undefined)
+  try {
+    const { ctx, holder } = createFakeCtx()
+    applyLeaderContext({ ctx, resolveDirectory: () => undefined })
+    const text = holder.registered.text({ agent: { id: 'session-a' } })
+    assert.equal(text, '')
+    assert.doesNotMatch(text, /## 派工触发规则/)
+  } finally {
+    await project.cleanup()
+  }
+})
+
 test('leader 会话注入项目根手册正文', async () => {
   const project = await createProject('派工前先建卡，验收读真实产物。')
   try {
@@ -89,6 +122,7 @@ test('leader 会话注入项目根手册正文', async () => {
     applyLeaderContext({ ctx, resolveDirectory: () => project.directory })
     const text = holder.registered.text({ agent: { id: 'session-a' } })
     assert.match(text, /## leader 手册/)
+    assertDispatchTriggerRules(text)
     // 路径里有 `\`，直接塞进 RegExp 会被当成转义；正文里包含目录即可。
     assert.ok(text.includes(project.directory))
     assert.match(text, /派工前先建卡，验收读真实产物。/)
@@ -115,6 +149,7 @@ test('项目还没有手册时注入初始化提示：解释怎么工作、建�
     const { ctx, holder } = createFakeCtx()
     applyLeaderContext({ ctx, resolveDirectory: () => project.directory })
     const text = holder.registered.text({ agent: { id: 'session-a' } })
+    assertDispatchTriggerRules(text)
     assert.match(text, /## 项目待初始化/)
     assert.match(text, /LEADER\.md/)
     assert.match(text, /SLOTS\.md/)
@@ -174,12 +209,13 @@ test('示例卡查重覆盖 done / archived：第二次触发能看见已关闭�
   }
 })
 
-test('已有 LEADER.md 时引导语不要求建卡派工，8 语言都不再点名 Hello World', async () => {
+test('已有 LEADER.md 时注入手册与派工触发规则，不出现初始化提示，8 语言引导语保持通用', async () => {
   const project = await createProject('派工前先建卡。')
   try {
     const text = renderLeaderContext({ sessionId: 'session-a', resolveDirectory: () => project.directory })
     assert.match(text, /## leader 手册/)
-    assert.doesNotMatch(text, /Hello World|spawn_worker|message_worker/)
+    assertDispatchTriggerRules(text)
+    assert.doesNotMatch(text, /## 项目待初始化|Hello World/)
     for (const [code, dict] of Object.entries(LOCALE_UI)) {
       assert.doesNotMatch(dict['guide.intro.prompt'], /Hello World|worker/i, `${code} 引导语不应再要求建卡派工`)
     }
@@ -372,7 +408,7 @@ test('新版缺失、旧名位置读失败时返回空串并记日志', async ()
   }
 })
 
-test('读失败（文件位置被目录占用）时返回空串并记日志', async () => {
+test('读失败（文件位置被目录占用）时仍注入派工触发规则并记日志', async () => {
   const project = await createProject(undefined)
   try {
     await mkdir(join(project.directory, LEADER_CONTEXT_FILE))
@@ -385,7 +421,9 @@ test('读失败（文件位置被目录占用）时返回空串并记日志', as
     // 组装路径同样只留日志、不抛错：logger 要一路传到读取点。
     const { ctx, holder } = createFakeCtx()
     applyLeaderContext({ ctx, resolveDirectory: () => project.directory, logger })
-    assert.equal(holder.registered.text({ agent: { id: 'session-a' } }), '')
+    const text = holder.registered.text({ agent: { id: 'session-a' } })
+    assertDispatchTriggerRules(text)
+    assert.doesNotMatch(text, /## leader 手册|## 项目待初始化/)
     assert.equal(logged.length, 2)
   } finally {
     await project.cleanup()

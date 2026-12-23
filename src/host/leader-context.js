@@ -39,6 +39,21 @@ export const LEADER_CONTEXT_NAME = 'dsh-leader-agent:leader'
 export const LEADER_CONTEXT_ORDER = 104
 
 /**
+ * 固定注入的派工触发规则。
+ *
+ * 不依赖项目手册：通用协议在按需加载的 skill 里，模型未必先加载它；手册又把
+ * 「只读判断不派工」写得比「开发任务要派工」更醒目时，小改动会被当成问答。
+ * 放在手册与初始化提示之前，每轮随 leader 上下文一起出现。
+ */
+const DISPATCH_TRIGGER_RULES = [
+  '## 派工触发规则',
+  '',
+  '- 用户提出项目开发任务（新增或修改功能、修 bug、重构、补测试、改文档或配置等）即触发派工，不需要用户说出「worker」「派工」「建卡」。',
+  '- 按三步派工：`create_card`（写清 `kind` 与 `spec`）→ `spawn_worker`（带 `cardId` 与 `slot`）→ `message_worker`（投递自包含简报）。',
+  '- 只有纯问答、只读解释、方案讨论或用户明确说先别派工，才直接回答、不派工；项目待初始化时，问用法仍按初始化提示的示例流程执行。',
+].join('\n')
+
+/**
  * 已经报过「仍在用旧名」的项目目录。
  *
  * 手册每轮 turn 重新读取（运行时上下文每轮求值），提示如果不去重，一个项目
@@ -189,15 +204,20 @@ export function renderInitializationHint(directory) {
  * @param {(sessionId: string) => string | undefined} options.resolveDirectory - 取会话所属项目目录；
  *   只有该项目的 leader 会话才有值，普通会话与 worker 返回 undefined
  * @param {(message: string) => void} [options.logger] - 日志输出
- * @returns {string} 上下文文本；不是 leader、目录不可得或手册读失败时为空串
+ * @returns {string} 上下文文本；不是 leader 或目录不可得时为空串，leader 始终带固定派工触发规则
  */
 export function renderLeaderContext({ sessionId, resolveDirectory, logger = () => {} }) {
   if (typeof sessionId !== 'string' || sessionId === '') return ''
   const directory = resolveDirectory(sessionId)
   if (typeof directory !== 'string' || directory === '') return ''
   const body = loadLeaderManual(directory, logger)
-  if (body === '') return renderInitializationHint(directory)
+  if (body === '') {
+    const hint = renderInitializationHint(directory)
+    return hint === '' ? DISPATCH_TRIGGER_RULES : `${DISPATCH_TRIGGER_RULES}\n\n${hint}`
+  }
   return [
+    DISPATCH_TRIGGER_RULES,
+    '',
     '## leader 手册',
     '',
     `你是项目 ${directory} 的 leader。以下是该项目在 \`${LEADER_CONTEXT_FILE}\` 中为 leader 写下的工作方法。`,

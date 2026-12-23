@@ -8,12 +8,14 @@ Status: implemented
 
 ## Decision
 
+> **部分已被 [leader 收到项目开发任务即自动派工](2026-12-23-leader-auto-dispatch-trigger.md) 取代**：派工触发规则现在作为固定段落随 leader 上下文注入，与有无 `LEADER.md` 无关；`LEADER.md` 正文仍只在有手册时注入，初始化提示仍只在手册缺失或只有空白时注入，读失败仍记日志且不阻断会话。
+
 - **项目目录根的手册注入该项目的 leader 会话**，无需任何绑定与 skill 加载；文件现名 `LEADER.md`，旧名 `COORDINATOR.md` 只作读取退回。
 - **注入通道与槽位相同，走运行时上下文**（`systemPrompt.context`），不是 section：section 进的是会话级固定的提示词消息，文件改了不会重写；运行时上下文每轮组装时重新求值，「改动在下一轮 turn 生效」因此是结构性的，不需要 watcher。
 - **按身份决定，按目录取值**：注入函数只拿到 `resolveDirectory(sessionId)`，实现接 `directoryOfLeader()`——只有 leader 会话有值，worker 与普通会话一律 `undefined`。这比再传一个 `isLeaderSession` 判断少一条可能不一致的真源。
 - **上下文顺序 104，排在角色槽位（105）之前**：手册说的是「谁在指挥这个项目」，属于身份事实，先于「我这次承担哪个角色」。
-- **缺失不生成兜底正文**：`SLOTS.md` 缺失时回落到默认角色，因为槽位名本身是协议的一部分；手册缺失时不凭空生成一段「你是 leader」的空话——通用方法已由 `leader-mode` skill 覆盖。缺失改为注入初始化提示，见[新项目的引导卡](2026-11-03-project-initialization-onboarding.md)。
-- **读失败与正文为空都注入空串，不阻断会话**：文件缺失（`ENOENT`）是常态、静默；其他读失败（`EISDIR`、`EACCES`、磁盘 I/O）走 `logger` 留痕——否则用户改了手册却看不到生效，无从排查；手册是增量信息，不能让一次读文件失败把整个 turn 打崩。
+- **缺失不生成「你是 leader」兜底正文**：`SLOTS.md` 缺失时回落到默认角色，因为槽位名本身是协议的一部分；手册缺失时不凭空生成一段「你是 leader」的空话——通用方法已由 `leader-mode` skill 覆盖，只有固定的派工触发规则例外。缺失改为注入初始化提示，见[新项目的引导卡](2026-11-03-project-initialization-onboarding.md)。
+- **读失败不阻断会话**：文件缺失（`ENOENT`）是常态、静默；其他读失败（`EISDIR`、`EACCES`、磁盘 I/O）走 `logger` 留痕——否则用户改了手册却看不到生效，无从排查；手册读不到时不注入手册正文，只保留固定派工触发规则；正文为空时按初始化提示处理。手册是增量信息，不能让一次读文件失败把整个 turn 打崩。
 
 ## Alternatives considered
 
