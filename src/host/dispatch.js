@@ -28,11 +28,10 @@
  *
  * 本模块不新增 session event 类型（仓外插件的硬约束），完成通知走自有落盘队列。
  *
- * 结算按**回合归属**判：在飞记录记的是「这条 leader 消息」的消息 id，`turn/end`
- * 只在两种条件下结算——这一轮真的消费了这条消息，且这一轮是 leader 开启的（第一
- * 条人消息就是它）。人自己下钻跟 worker 聊出来的回合不回报；leader 的消息如果落
- * 在用户回合的收件箱里还没被取走，记录留到它真正进入的那一轮，不会被用户回合
- * 顶名结算。
+ * 结算按**回合归属**判：在飞记录记的是「这条 leader 消息」的消息 id。leader 消息
+ * 被某一轮消费时，这一轮的产物随该记录回报；用户直接给 worker 发消息的回合也
+ * 回报 leader，并带上用户原话。用户回合没有消费的 leader 消息仍留在收件箱，记录
+ * 留到它真正进入的那一轮，不会被用户回合顶名结算。
  *
  * @module dsh-leader-agent/host/dispatch
  */
@@ -79,6 +78,35 @@ const NOTIFICATION_LIMIT = 4000
  * 调用，也不会把 worker 再推进一轮。
  */
 const REPORT_TRUNCATED_HINT = '；完整内容用 read_worker_session 回看该 worker 的回合，可按 turns/offset 翻页'
+
+/** 通知与回报里给用户原话留的码元预算；余下篇幅留给 worker 的产物或失败原因。 */
+const USER_MESSAGE_LIMIT = 1200
+
+/**
+ * 把用户直接发给 worker 的消息拼成回报里的一段。
+ *
+ * @param {object | undefined} record - 通知记录源
+ * @returns {string} 用户消息段；没有用户消息时为空串
+ */
+function userMessageBlock(record) {
+  if (!Array.isArray(record?.userMessages) || record.userMessages.length === 0) return ''
+  const text = record.userMessages
+    .map((message) => (typeof message === 'string' && message !== '' ? message : '（无文本内容）'))
+    .join('\n\n')
+  return `用户消息：\n${clipText(text, USER_MESSAGE_LIMIT, REPORT_TRUNCATED_HINT)}`
+}
+
+/**
+ * 在 worker 产物或失败原因前附上用户原话，leader 才知道这一轮在做什么。
+ *
+ * @param {object | undefined} record - 通知记录源
+ * @param {string} body - 产物摘要或失败原因
+ * @returns {string} 拼接后的正文
+ */
+function withUserMessages(record, body) {
+  const block = userMessageBlock(record)
+  return block === '' ? body : `${block}\n\n${body}`
+}
 
 /**
  * 通知头部里的 worker 名上限。
@@ -185,7 +213,9 @@ export function buildNotificationText(record, outcome) {
         ? record.claimed === true
           ? `worker「${name}」有一轮执行失败；任务消息已被取走，但还没落成 user/message。`
           : `worker「${name}」有一轮执行失败，且无法确认是否消费了你的任务。`
-        : `任务「${name}」已结束。`,
+        : record.origin === 'user'
+          ? `用户直接给 worker「${name}」发了一轮消息，该轮已结束。`
+          : `任务「${name}」已结束。`,
     `子会话：${record.childId}`,
     `状态：${status}`,
   ]
@@ -207,10 +237,10 @@ export function buildNotificationText(record, outcome) {
       tail.push('若怀疑模型或凭据不可用，用 list_worker_models 查 route 后用 message_worker 带 model / effort 重投（或重新派工）；瞬时故障可 message_worker 重试。')
     }
     const reasonBody = `失败原因：${reason}`
-    return joinNotification(head, reasonBody, tail)
+    return joinNotification(head, withUserMessages(record, reasonBody), tail)
   }
   const summary = messageText(outcome.result?.output ?? [])
-  const body = `产物摘要：\n${summary === '' ? '（worker 未产出文本）' : summary}`
+  const body = withUserMessages(record, `产物摘要：\n${summary === '' ? '（worker 未产出文本）' : summary}`)
   tail.push('下一步：按 leader 协议判断验收、返工或派新工。')
   return joinNotification(head, body, tail)
 }
@@ -252,15 +282,13 @@ export function buildWorkerReport(outcome, record) {
   if (!outcome.ok) {
     const reason = outcome.error instanceof Error ? outcome.error.message : String(outcome.error)
     const model = describeRecordModel(record)
-    return clipText(
-      `${model === undefined ? '失败' : `失败（模型 ${model}）`}：${reason}`,
-      NOTIFICATION_LIMIT,
-      REPORT_TRUNCATED_HINT,
-    )
+    const raw = `${model === undefined ? '失败' : `失败（模型 ${model}）`}：${reason}`
+    return clipText(withUserMessages(record, raw), NOTIFICATION_LIMIT, REPORT_TRUNCATED_HINT)
   }
   // 气泡按 Markdown 渲染：块间要空行，单个 \n 是软换行，多块会被折成一段。
   const summary = messageText(outcome.result?.output ?? [], '\n\n')
-  return clipText(summary === '' ? '（worker 未产出文本）' : summary, NOTIFICATION_LIMIT, REPORT_TRUNCATED_HINT)
+  const raw = summary === '' ? '（worker 未产出文本）' : summary
+  return clipText(withUserMessages(record, raw), NOTIFICATION_LIMIT, REPORT_TRUNCATED_HINT)
 }
 
 /**
@@ -397,6 +425,25 @@ export function createDispatcher({
   }
   /** @type {Map<string, object>} 派工记录，key 为 worker 会话 id */
   const inflight = new Map()
+  /** @type {Map<string, object>} 用户直接发起、尚未落盘成功的回报，key 为通知 id */
+  const userReports = new Map()
+  /** @type {Map<string, string>} 换 leader 后的父会话去向，兜住改绑瞬间仍在生成的回报 */
+  const parentSuccessors = new Map()
+  /**
+   * 取父会话 id 当前指向的 leader。
+   *
+   * @param {string} sessionId - 通知记录里的父会话 id
+   * @returns {string} 沿换人链走到底的父会话 id
+   */
+  function resolveParentId(sessionId) {
+    let current = sessionId
+    const seen = new Set()
+    while (parentSuccessors.has(current) && !seen.has(current)) {
+      seen.add(current)
+      current = parentSuccessors.get(current)
+    }
+    return current
+  }
   /**
    * 当前打开的回合，key 为会话 id。
    *
@@ -410,6 +457,7 @@ export function createDispatcher({
    *   openedBy: 'leader' | 'user' | undefined,
    *   leaderMessageIds: Set<string>,
    *   leaderClaimedMessageIds: Set<string>,
+   *   userMessages: Map<string, string>,
    *   text: string
    * }>}
    */
@@ -582,7 +630,7 @@ export function createDispatcher({
     }
     const routed = isProjectCardAction(notification)
     for (;;) {
-      const target = cardActionTarget(notification)
+      const target = routed ? cardActionTarget(notification) : resolveParentId(notification.parentSessionId)
       if (typeof target !== 'string' || target === '') {
         if (!quiet) await store.markUndelivered(notification.id, '项目当前没有 leader，等待任命后补投')
         return RETRYABLE
@@ -598,8 +646,9 @@ export function createDispatcher({
       }
       const fallback = parentAgent?.id === target ? parentAgent : undefined
       const agent = await resolveParentAgent(target, fallback)
-      // 项目决定不押在调用时的 leader 上：异步解析期间换人，本轮作废后按最新索引重路由。
-      if (routed && cardActionTarget(notification) !== target) continue
+      // 项目决定与用户回合回报都不押在生成或解析时的 leader 上：异步解析期间换人，本轮作废后改投接手会话。
+      if (routed ? cardActionTarget(notification) !== target : resolveParentId(notification.parentSessionId) !== target) continue
+      if (!routed && notification.parentSessionId !== target) notification.parentSessionId = target
       if (agent === undefined) {
         if (!quiet) {
           await store.markUndelivered(
@@ -794,7 +843,7 @@ export function createDispatcher({
   async function emitNotification(record, outcome) {
     const text = buildNotificationText(record, outcome)
     const notification = {
-      id: `note-${record.childId}-${record.startedAt}`,
+      id: record.notificationId ?? `note-${record.childId}-${record.startedAt}`,
       childId: record.childId,
       parentSessionId: record.parentSessionId,
       name: record.name,
@@ -806,6 +855,12 @@ export function createDispatcher({
       attempts: 0,
     }
     await store.enqueue(notification)
+    const target = resolveParentId(record.parentSessionId)
+    if (notification.parentSessionId !== target) {
+      const previous = notification.parentSessionId
+      notification.parentSessionId = target
+      if (typeof store.reassignParent === 'function') await store.reassignParent(previous, target)
+    }
     return notification
   }
 
@@ -1886,33 +1941,39 @@ export function createDispatcher({
    * 产出取这一轮的 `assistant/message`，终态取 `turn/end` 的 `reason`——与宿主
    * subagent 的 `captureLocalResult()` 同源，不依赖 worker 主动交付。
    *
-   * 归属按回合判：这一轮必须真的消费了在飞记录的那条消息，且这一轮是 leader 开启
-   * 的。用户自己聊出来的回合不结算；那条消息如果已经被用户回合吃掉，记录随即丢弃
-   * ——它已经进过上下文，留到下一轮只会把别的产物认成它的。宿主在 pre-step 直接
-   * 拒绝的 `blocked` 轮次是例外：消息已被 claim、不会落成 `user/message`，按失败结算，
+   * 归属按回合判：leader 开启且消费了在飞消息的回合，产物记在该记录上；用户回合
+   * 若消费了 leader 消息，这一轮的产物与用户原话随该记录一起回报，记录随即结算。
+   * 用户回合没有消费的在飞消息留给真正进入的下一轮。没有在飞记录的 worker 回合
+   * 由登记表还原父会话与名字，按「用户直接消息」单独回报。宿主在 pre-step 直接
+   * 拒绝的 `blocked` 轮次：派工消息已被 claim、不会落成 `user/message`，按失败结算，
    * 否则 leader 只看到投递成功。
    *
    * @param {string} sessionId - worker 会话 id
    * @param {object} reason - `turn/end` 的 `reason`
    * @param {object | undefined} turn - 这一轮的归属（从 `turn/start` 折叠到 `turn/end`）
-   * @returns {Promise<boolean>} 是否确实结算了一条在飞的派工/续聊
+   * @returns {Promise<boolean>} 是否确实结算并回报了这一轮
    */
   async function settleTurn(sessionId, reason, turn) {
     const record = inflight.get(sessionId)
-    if (record === undefined) return false
+    const userMessages = turn === undefined ? [] : [...turn.userMessages.values()]
+    const hasUserTurn = turn?.openedBy === 'user' || userMessages.length > 0
     // 销毁回报已经占住这一轮：并发的 turn/end 不能再发一条重复通知。
-    if (record.disposed !== undefined) return false
+    if (record?.disposed !== undefined) return false
+    const wasFrozen = record?.summary !== undefined
     // 摘要与终态在第一次结算时冻结进记录：落盘失败后下一轮结束时重试的必须是
     // **这一轮**的产物，不能被下一轮的 assistant 文本覆盖。
-    if (record.summary === undefined) {
+    if (record !== undefined && !wasFrozen) {
       const consumed = turn?.leaderMessageIds.has(record.messageId) === true
       const claimed = turn?.leaderClaimedMessageIds?.has(record.messageId) === true
       const attributed = turn?.openedBy === 'leader' && consumed
-      if (!attributed) {
-        if (consumed) {
-          inflight.delete(sessionId)
-          return false
-        }
+      if (attributed || consumed) {
+        if (turn.openedBy === 'user') record.origin = 'user'
+        if (userMessages.length > 0) record.userMessages = userMessages
+        record.outcome = reason?.kind === 'completed' ? 'completed' : 'failed'
+        record.summary = record.outcome === 'completed'
+          ? turn.text
+          : describeTurnFailure(reason)
+      } else if (!hasUserTurn) {
         // 模型 route 在 `preStep`/`prepareRequest` 就失败时，这一轮还没走到
         // `user/message`，但宿主已经在 `agent/inbox/claimed` 里报过取走了谁的输入。
         // 用户 claim 的轮次失败不能算派工失败，记录要留着等任务消息真正进入下一轮。
@@ -1927,40 +1988,142 @@ export function createDispatcher({
           : describeTurnFailure(reason)
         record.unattributed = true
         if (claimed) record.claimed = true
-      } else {
-        record.outcome = reason?.kind === 'completed' ? 'completed' : 'failed'
-        record.summary = record.outcome === 'completed'
-          ? turn.text
+      } else if (claimed && (reason?.kind === 'blocked' || reason?.kind === 'error')) {
+        // 用户与 leader 的消息被同一轮取走，轮次在落 user/message 前失败：两条消息
+        // 都已离开收件箱，派工记录仍须结算，并带上用户原话与消息被取走的警告。
+        record.outcome = 'failed'
+        record.summary = reason.kind === 'blocked'
+          ? describeBlockedTurn(sessionId, reason)
           : describeTurnFailure(reason)
+        record.unattributed = true
+        record.claimed = true
+        if (userMessages.length > 0) record.userMessages = userMessages
       }
     }
-    const judged = record.outcome === 'completed'
-      ? { ok: true, result: { stopReason: 'completed', output: [{ type: 'text', text: record.summary }] } }
-      : { ok: false, error: new Error(record.summary) }
-    // 落盘即结算成功：通知进了队列就不会丢。落盘失败时记录（连同冻结的摘要）
-    // 还在，这个 worker 下一轮结束时再结算同一份内容；`enqueue` 按 id 幂等，
-    // 重试不会多出一条通知。
-    const notification = await emitNotification(record, judged)
-    // 回报时间是执行者的活性事实（巡查与 `list_cards` 都读它）：落盘成功之后再记，
-    // 写不进去只少了这一个读面，不能让已经送到的结算回头变成失败。
-    try {
-      await workers.markReported(sessionId, Date.now())
-    } catch (error) {
-      logger(`dsh-leader-agent: worker ${sessionId} 的回报时间落盘失败：${error instanceof Error ? error.message : String(error)}`)
+    // 已冻结的是上一轮落盘失败的记录，它与这一轮的用户回报是两条独立通知。
+    const frozenNow = !wasFrozen && record?.summary !== undefined
+    const reports = record?.summary === undefined ? [] : [record]
+    for (const pending of userReports.values()) reports.push(pending)
+    if (hasUserTurn && !frozenNow) {
+      const userReport = await userTurnRecord(sessionId, userMessages)
+      if (userReport !== undefined) {
+        userReport.outcome = reason?.kind === 'completed' ? 'completed' : 'failed'
+        userReport.summary = userReport.outcome === 'completed' ? turn.text : describeTurnFailure(reason)
+        userReports.set(userReport.notificationId, userReport)
+        reports.push(userReport)
+      }
     }
-    // 落盘期间 leader 可能已经投出下一轮并登记了新记录：只清自己那一条，否则
-    // 会把新记录一起删掉，那一轮结束时就漏结算。
-    if (inflight.get(sessionId) === record) inflight.delete(sessionId)
-    // 这一轮已经结束，下一次提醒从下一轮重新起算。
-    alertAt.delete(sessionId)
-    try {
-      await deliver(notification, record.parent)
-    } catch (error) {
-      // 已经落盘：投递失败留给空闲检测与补投通道，一次 IO 抖动不能让这一轮
-      // 重结算一遍（那会再唤醒父会话一次，且第二条正文是新一轮的产物）。
-      logger(`dsh-leader-agent: 投递 worker ${sessionId} 的完成通知失败：${error instanceof Error ? error.message : String(error)}`)
+    if (reports.length === 0) return false
+    let settled = 0
+    const failures = []
+    for (const report of reports) {
+      const reportSessionId = report.childId
+      const judged = report.outcome === 'completed'
+        ? { ok: true, result: { stopReason: 'completed', output: [{ type: 'text', text: report.summary }] } }
+        : { ok: false, error: new Error(report.summary) }
+      // 落盘即结算成功：通知进了队列就不会丢。落盘失败时记录（连同冻结的摘要）
+      // 还在，这个 worker 下一轮结束时再结算同一份内容；`enqueue` 按 id 幂等，
+      // 重试不会多出一条通知。一轮同时有旧记录要重试与用户回报时，一条失败不能
+      // 阻止另一条落盘。
+      let notification
+      try {
+        notification = await emitNotification(report, judged)
+      } catch (error) {
+        failures.push({ error, childId: report.childId })
+        continue
+      }
+      settled += 1
+      const userReport = userReports.get(report.notificationId) === report
+      if (userReport) userReports.delete(report.notificationId)
+      // 回报时间是执行者的活性事实（巡查与 `list_cards` 都读它）：落盘成功之后再记，
+      // 写不进去只少了这一个读面，不能让已经送到的结算回头变成失败。
+      try {
+        await workers.markReported(reportSessionId, Date.now())
+      } catch (error) {
+        logger(`dsh-leader-agent: worker ${reportSessionId} 的回报时间落盘失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+      // 落盘期间 leader 可能已经投出下一轮并登记了新记录：只清自己那一条，否则
+      // 会把新记录一起删掉，那一轮结束时就漏结算。
+      if (report === record) {
+        if (inflight.get(sessionId) === record) inflight.delete(sessionId)
+        // 这一轮已经结束，下一次提醒从下一轮重新起算。
+        alertAt.delete(reportSessionId)
+      }
+      if (userReport) alertAt.delete(reportSessionId)
+      try {
+        notification.parentSessionId = resolveParentId(report.parentSessionId)
+        await deliver(notification, report.parent)
+      } catch (error) {
+        // 已经落盘：投递失败留给空闲检测与补投通道，一次 IO 抖动不能让这一轮
+        // 重结算一遍（那会再唤醒父会话一次，且第二条正文是新一轮的产物）。
+        logger(`dsh-leader-agent: 投递 worker ${reportSessionId} 的完成通知失败：${error instanceof Error ? error.message : String(error)}`)
+      }
     }
-    return true
+    if (failures.length > 0) {
+      if (settled === 0) throw failures[0].error
+      for (const failure of failures) {
+        logger(`dsh-leader-agent: worker ${failure.childId} 的回报落盘失败：${failure.error instanceof Error ? failure.error.message : String(failure.error)}`)
+      }
+    }
+    return settled > 0
+  }
+
+  /**
+   * 把用户直接发起的 worker 回合还原成一条通知记录。
+   *
+   * 这类回合没有在飞记录，父会话与显示名从登记表读；登记表读不到时用本进程
+   * 派工留下的归属兜底。普通会话即使有人说话也不回报。
+   *
+   * @param {string} sessionId - worker 会话 id
+   * @param {string[]} userMessages - 这一轮用户消息正文
+   * @returns {Promise<object | undefined>} 通知记录源；不是 worker 时为 undefined
+   */
+  async function userTurnRecord(sessionId, userMessages) {
+    if (typeof workerSessions.isWorkerSession === 'function' && !workerSessions.isWorkerSession(sessionId)) return undefined
+    let worker
+    try {
+      worker = await workers.get(sessionId)
+    } catch (error) {
+      logger(`dsh-leader-agent: 读取 worker ${sessionId} 的登记记录失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    const owner = owners.get(sessionId)
+    if (worker === undefined && owner === undefined) return undefined
+    // 登记表读取与换 leader 可以交错：await 前的快照可能还指向已退役的父会话。
+    // 本进程归属已被 reassignParent 同步改写，优先读它；冷会话再用换人链补路由。
+    const parentSessionId = resolveParentId(owner?.parentSessionId ?? worker?.parentSessionId)
+    if (typeof parentSessionId !== 'string' || parentSessionId === '') return undefined
+    const name = typeof worker?.name === 'string' && worker.name !== '' ? worker.name : owner?.name ?? sessionId
+    const options = worker?.agentOptions
+    const model = typeof options?.provider === 'string' && typeof options?.model === 'string'
+    const route = model ? `${options.provider}/${options.model}` : owner?.model
+    const effort = options?.reasoningEffort ?? owner?.effort
+    const modelSource = worker?.modelSource ?? owner?.modelSource
+    return {
+      childId: sessionId,
+      parentSessionId,
+      parent: undefined,
+      name,
+      origin: 'user',
+      userMessages,
+      startedAt: now(),
+      notificationId: `note-${sessionId}-${randomUUID()}`,
+      ...route === undefined ? {} : { model: route },
+      ...effort === undefined ? {} : { effort },
+      ...modelSource === undefined ? {} : { modelSource },
+    }
+  }
+
+  /**
+   * 记下这一轮用户直接发出的消息正文；claim 与 user/message 报同一条消息时只记一次。
+   *
+   * @param {object} turn - 当前回合的归属
+   * @param {object} input - 用户消息
+   * @returns {void}
+   */
+  function rememberUserMessage(turn, input) {
+    const id = typeof input?.id === 'string' ? input.id : `user-${turn.userMessages.size}`
+    if (turn.userMessages.has(id)) return
+    turn.userMessages.set(id, messageText(input?.content))
   }
 
   /**
@@ -1988,6 +2151,7 @@ export function createDispatcher({
       turn.leaderClaimedMessageIds.add(input.id)
     } else if (input.source?.kind === 'user') {
       turn.openedBy ??= 'user'
+      rememberUserMessage(turn, input)
     }
   }
 
@@ -2013,6 +2177,7 @@ export function createDispatcher({
           openedBy: undefined,
           leaderMessageIds: new Set(),
           leaderClaimedMessageIds: new Set(),
+          userMessages: new Map(),
           text: '',
         })
         return undefined
@@ -2028,6 +2193,7 @@ export function createDispatcher({
           turn.openedBy ??= 'leader'
         } else if (input?.source?.kind === 'user') {
           turn.openedBy ??= 'user'
+          rememberUserMessage(turn, input)
         }
         return undefined
       }
@@ -2277,6 +2443,7 @@ export function createDispatcher({
     reassignParent(fromId, toId) {
       if (typeof fromId !== 'string' || fromId === '' || typeof toId !== 'string' || toId === '') return 0
       if (fromId === toId) return 0
+      parentSuccessors.set(fromId, toId)
       const list = waiting.get(fromId)
       if (list !== undefined && list.length > 0) {
         waiting.delete(fromId)
@@ -2307,6 +2474,11 @@ export function createDispatcher({
         record.parentSessionId = toId
         record.parent = undefined
         moved += 1
+      }
+      for (const report of userReports.values()) {
+        if (report.parentSessionId !== fromId) continue
+        report.parentSessionId = toId
+        report.parent = undefined
       }
       return moved
     },

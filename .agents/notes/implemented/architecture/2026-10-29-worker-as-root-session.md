@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> **部分已被 [用户直接给 worker 发消息的回合也回报 leader](../bug-fix/2026-12-23-user-turn-reports-to-leader.md) 取代**：用户直接发起的 worker 回合现在也向 leader 回报，不再「不打扰协调者」。根会话形态、工具面与项目树归属等其余决定仍有效。
+
 ## Problem
 
 worker 要能**常驻**，人要能**下钻到 worker 的会话继续对话**。原来建在宿主 subagent 机制上：下钻时输入框不存在，正文显示「此子智能体暂时只读 / 父会话当前不在线」——subagent 的输入能力由宿主按 `address.mode` 与父会话可用性决定，第三方改不了；常驻同样做不到，宿主结算后即 `close()` + `finishDisposal()`，没有 keepAlive 开关。

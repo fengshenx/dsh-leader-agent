@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> **部分已被 [用户直接给 worker 发消息的回合也回报 leader](../bug-fix/2026-12-23-user-turn-reports-to-leader.md) 取代**：用户直接发起的回合（含失败）现在也向 leader 回报；若这一轮取走了 leader 消息，则按该记录只发一条合并回报并结算，落成前失败也带用户原话。下文「用户 claim 的轮次失败不回报」与「用户 claim 失败留下的记录不会自动过期」不再普遍成立：只有未取走 leader 消息时，记录才留到下一轮。按 claim 归属判失败、消息被取走但未落成 `user/message` 仍算失败等其余口径仍有效。
+
 ## Problem
 
 worker 建会话时只能拿 `agentDefaultModel` 的部署默认值，leader 无法按任务要求换模型；`SLOTS.md` 的角色只贡献提示词，同一角色的默认模型无处声明。派工参数里也没有 effort，模型选择完全脱离 leader 的编排判断。派工还要求 leader 知道合法 route，而宿主没有面向模型的通用模型目录工具。模型 route 在 `preStep`/`prepareRequest` 就失败时，这一轮还没落 `user/message`，按消息 id 归属会漏报，leader 只能等超时巡查。

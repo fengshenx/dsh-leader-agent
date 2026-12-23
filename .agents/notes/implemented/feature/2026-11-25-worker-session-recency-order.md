@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> **部分已被 [用户直接给 worker 发消息的回合也回报 leader](../bug-fix/2026-12-23-user-turn-reports-to-leader.md) 取代**：用户直接发起的回合现在也结算并更新 `lastUsedAt`，项目树顺序会随用户回合结束的回报前移。下文「人下钻聊天不改变 `lastUsedAt`」不再成立，排序机制仍有效。
+
 ## Problem
 
 项目树里每个项目的会话行沿用会话库顺序——`sessionQuery.listSessions()` 按创建时间倒序（`compareSessions`）。worker 是常驻会话，一个项目里发过十几次任务的老 worker 会一直排在新建的后面，即使它刚刚被投递、刚刚回报；左栏要往下翻才知道哪个 worker 最近有动静。
