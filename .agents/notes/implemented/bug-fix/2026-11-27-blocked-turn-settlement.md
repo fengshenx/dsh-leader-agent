@@ -2,6 +2,8 @@
 
 Status: implemented
 
+> **部分已被 [用户直接给 worker 发消息的回合也回报 leader](2026-12-23-user-turn-reports-to-leader.md) 取代**：用户直接发起的轮次现在也会回报，不再静默；若同一轮还取走了 leader 消息，只发一条合并回报并结算该记录。没有取走 leader 消息的用户回合 `blocked` 按用户回合回报；取走 leader 消息后在落成 `user/message` 前 `blocked` 的，仍按本文的派工失败结算并附用户原话。本文关于派工消息被 claim 后 `blocked` 的失败结算、归档文案与「`blocked` 没有 claim 不报」仍成立。
+
 ## Problem
 
 leader 把消息投给一个在宿主归档视图里归档、但派工登记还在的 worker 时，`message_worker` 会返回成功：`agent.steer` 只是把消息塞进收件箱（next-step 语义见[续聊消息改走 next-step 边界](2026-11-06-worker-message-next-step-injection.md)）。worker 的 `agent/pre-step` 随后被宿主的归档闸门 reject，轮次以 `blocked` 结束，消息被 claim 后丢弃。原来的结算只把未归属的 `error` 当失败，`blocked` 被直接忽略，在飞记录留到 15 分钟巡查才提醒一次。表现是「投递成功、worker 一动不动」。

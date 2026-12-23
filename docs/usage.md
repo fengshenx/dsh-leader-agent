@@ -23,7 +23,7 @@
 1. `spawn_worker({ name })` 建一个常驻 worker 会话并立即返回会话 id，但 worker **还没开工**。`name` 同时是会话标题；可带 `cardId` + `slot` 绑卡片槽位，也可带 `model` / `effort`（见[给 worker 选模型](#给-worker-选模型)）；绑卡自动注入卡片事实。
 2. `message_worker({ sessionId, message })` 投第一条消息，worker 才开始跑；之后再用就是续聊。worker 忙时消息插进当前轮次的下一步，空闲时立即开工。
 
-worker 是普通会话，在项目树下有自己的行，可直接打开输入；每跑完一轮 Leader 会收到回报气泡（产物摘要或失败原因），不用轮询，worker 也不用调工具交作业。
+worker 是项目树下的普通会话，可直接打开输入；每跑完一轮 Leader 会收到回报气泡（摘要或失败原因），你直接发给它的那一轮也带原话与结果；不用轮询。
 
 卡必须是**本项目**的、`active` 才能绑；跨项目/已关闭被拒。
 
