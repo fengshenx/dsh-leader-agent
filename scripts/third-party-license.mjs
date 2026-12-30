@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const TARGET = join(ROOT, 'THIRD_PARTY_LICENSE')
 const PACKAGE_PATH = join(ROOT, 'package.json')
+const LOCK_PATH = join(ROOT, 'package-lock.json')
 const CONFIG_PATH = join(ROOT, 'scripts/third-party-sources.json')
 
 /**
@@ -102,24 +103,66 @@ function copyrightLine(text) {
 }
 
 /**
- * 读一个已安装依赖的元数据与许可全文。
+ * 从 package-lock.json 读取顶层依赖锁定的版本号。
+ * @returns {Map<string, string>} 包名到锁定版本的映射；无 lockfile 时为空
+ */
+function readLockVersions() {
+  const versions = new Map()
+  if (statSync(LOCK_PATH, { throwIfNoEntry: false })?.isFile() !== true) return versions
+  const lock = readJson(LOCK_PATH)
+  const packages = lock?.packages
+  if (packages === null || typeof packages !== 'object') return versions
+  for (const [key, entry] of Object.entries(packages)) {
+    if (!key.startsWith('node_modules/')) continue
+    const name = key.slice('node_modules/'.length)
+    if (name.includes('node_modules/')) continue
+    if (typeof entry?.version === 'string' && entry.version !== '') {
+      versions.set(name, entry.version)
+    }
+  }
+  return versions
+}
+
+/**
+ * 格式化本地 node_modules 与 package-lock.json 漂移的报错信息。
+ * @param {Array<{ name: string, installed: string, locked: string }>} drifted - 漂移列表
+ * @param {boolean} forGenerate - 是否在生成模式
+ * @returns {string} 报错文本
+ */
+function formatDriftError(drifted, forGenerate) {
+  const detail = drifted
+    .map((item) => `${item.name}（已安装 ${item.installed}，lockfile 锁定 ${item.locked}）`)
+    .join('、')
+  const next = forGenerate ? '，再运行 npm run licenses' : ''
+  return `本地 node_modules 与 package-lock.json 版本不一致：${detail}；请先运行 npm ci 同步依赖${next}`
+}
+
+/**
+ * 读一个已安装依赖的元数据与许可全文；版本号以 package-lock.json 锁定值为准。
  * @param {string} name - 包名
  * @param {'runtime' | 'bundled' | 'tool'} kind - 分发方式
+ * @param {Map<string, string>} lockVersions - lockfile 版本映射
+ * @param {Array<{ name: string, installed: string, locked: string }>} drifted - 收集到的版本漂移
  * @returns {object} 条目
  */
-function dependencyEntry(name, kind) {
+function dependencyEntry(name, kind, lockVersions, drifted) {
   const dir = join(ROOT, 'node_modules', name)
   if (statSync(join(dir, 'package.json'), { throwIfNoEntry: false })?.isFile() !== true) {
-    throw new Error(`依赖 ${name} 未安装：先在仓库根目录跑 npm install`)
+    throw new Error(`依赖 ${name} 未安装：先在仓库根目录跑 npm ci`)
   }
   const meta = readJson(join(dir, 'package.json'))
+  const installed = typeof meta.version === 'string' ? meta.version : 'UNKNOWN'
+  const locked = lockVersions.get(name)
+  if (locked !== undefined && installed !== locked) {
+    drifted.push({ name, installed, locked })
+  }
   const text = licenseText(dir)
   if (kind !== 'tool' && text === '') {
     throw new Error(`${name} 的许可全文缺失：${kind === 'bundled' ? '内联进客户端产物' : '随包安装'}的代码必须带上许可全文`)
   }
   return {
     name,
-    version: typeof meta.version === 'string' ? meta.version : 'UNKNOWN',
+    version: locked ?? installed,
     license: licenseId(meta.license),
     url: sourceUrl(meta),
     copyright: copyrightLine(text),
@@ -178,9 +221,11 @@ function render() {
   const devNames = Object.keys(pkg.devDependencies ?? {}).sort()
   const bundledNames = Object.keys(bundledConfig).sort()
   const toolNames = devNames.filter((name) => !bundledNames.includes(name))
-  const runtime = runtimeNames.map((name) => dependencyEntry(name, 'runtime'))
-  const bundled = bundledNames.map((name) => dependencyEntry(name, 'bundled'))
-  const tools = toolNames.map((name) => dependencyEntry(name, 'tool'))
+  const lockVersions = readLockVersions()
+  const drifted = []
+  const runtime = runtimeNames.map((name) => dependencyEntry(name, 'runtime', lockVersions, drifted))
+  const bundled = bundledNames.map((name) => dependencyEntry(name, 'bundled', lockVersions, drifted))
+  const tools = toolNames.map((name) => dependencyEntry(name, 'tool', lockVersions, drifted))
   const references = (Array.isArray(config.references) ? config.references : []).map((entry) => {
     if (typeof entry?.name !== 'string' || typeof entry?.licenseFile !== 'string') {
       throw new Error('third-party-sources.json 的 references 条目缺 name 或 licenseFile')
@@ -268,7 +313,10 @@ function render() {
     )
   }
 
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n'
+  return {
+    content: lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n',
+    drifted,
+  }
 }
 
 /**
@@ -279,7 +327,7 @@ function main() {
   const check = process.argv.includes('--check')
   const unknown = process.argv.slice(2).filter((arg) => arg !== '--check')
   if (unknown.length > 0) throw new Error(`未知参数：${unknown.join(' ')}`)
-  const expected = render()
+  const { content: expected, drifted } = render()
   if (check) {
     let actual = ''
     try {
@@ -288,11 +336,13 @@ function main() {
       // 文件不存在按过期处理，与内容不一致走同一条修复路径。
     }
     if (actual !== expected) {
+      if (drifted.length > 0) throw new Error(formatDriftError(drifted, false))
       throw new Error('THIRD_PARTY_LICENSE 不存在或已过期：运行 npm run licenses 重新生成')
     }
     console.log('THIRD_PARTY_LICENSE 校验通过')
     return
   }
+  if (drifted.length > 0) throw new Error(formatDriftError(drifted, true))
   writeFileSync(TARGET, expected)
   console.log(`THIRD_PARTY_LICENSE 已更新（${expected.split('\n### ').length - 1} 个第三方条目）`)
 }
